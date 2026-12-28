@@ -3,7 +3,6 @@
 const { test, describe, before, after } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("fs");
-const os = require("os");
 const path = require("path");
 
 const h = require("./helpers");
@@ -11,7 +10,7 @@ const api = require("../lib/index");
 const { scan } = require("../lib/scanner");
 
 // Library calls use process.env: isolate git from the developer's global config.
-process.env.GIT_CONFIG_GLOBAL = os.devNull;
+process.env.GIT_CONFIG_GLOBAL = h.EMPTY_GITCONFIG;
 process.env.GIT_CONFIG_NOSYSTEM = "1";
 
 const { KEYS } = h;

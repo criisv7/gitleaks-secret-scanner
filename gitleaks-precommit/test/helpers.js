@@ -85,18 +85,24 @@ const cli = (args, { cwd, env = {}, input } = {}) => {
 
 // Env for library calls: strip CI variables so detection is deterministic.
 const withEnv = async (vars, fn) => {
-  const saved = {};
-  for (const k of Object.keys(vars)) {
-    saved[k] = process.env[k];
-    if (vars[k] === undefined) delete process.env[k];
-    else process.env[k] = vars[k];
+  // Windows env names are case-insensitive: HTTPS_PROXY and https_proxy are one variable, so merge them
+  // (a defined value wins) and save everything before changing anything.
+  const merged = {};
+  for (const [k, v] of Object.entries(vars)) {
+    const key = process.platform === "win32" ? Object.keys(merged).find((m) => m.toUpperCase() === k.toUpperCase()) || k : k;
+    if (!(key in merged) || merged[key] === undefined) merged[key] = v;
+  }
+  const saved = Object.fromEntries(Object.keys(merged).map((k) => [k, process.env[k]]));
+  for (const [k, v] of Object.entries(merged)) {
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
   }
   try {
     return await fn();
   } finally {
-    for (const k of Object.keys(saved)) {
-      if (saved[k] === undefined) delete process.env[k];
-      else process.env[k] = saved[k];
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
     }
   }
 };
@@ -105,4 +111,4 @@ const NO_CI = { CI: undefined, GITHUB_ACTIONS: undefined, GITLAB_CI: undefined, 
 
 const hasCmd = (cmd) => spawnSync(cmd, ["--version"], { stdio: "ignore" }).status === 0;
 
-module.exports = { ENGINE, CLI, KEYS, awsKey, tmp, cleanup, git, gitEnv, mkRepo, write, commitAll, cli, withEnv, NO_CI, hasCmd };
+module.exports = { ENGINE, EMPTY_GITCONFIG, CLI, KEYS, awsKey, tmp, cleanup, git, gitEnv, mkRepo, write, commitAll, cli, withEnv, NO_CI, hasCmd };

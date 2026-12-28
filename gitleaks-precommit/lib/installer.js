@@ -160,7 +160,7 @@ const findOnPath = (name) => {
   const exts = process.platform === "win32" ? (process.env.PATHEXT || ".EXE").split(";") : [""];
   for (const dir of (process.env.PATH || "").split(path.delimiter).filter(Boolean)) {
     for (const ext of exts) {
-      const candidate = path.join(dir, process.platform === "win32" && !name.toLowerCase().endsWith(ext.toLowerCase()) ? name + ext : name);
+      const candidate = path.join(dir, process.platform === "win32" && !name.toLowerCase().endsWith(ext.toLowerCase()) ? name + ext.toLowerCase() : name);
       try {
         fs.accessSync(candidate, fs.constants.X_OK);
         if (fs.statSync(candidate).isFile()) return candidate;

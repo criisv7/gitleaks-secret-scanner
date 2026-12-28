@@ -97,15 +97,19 @@ const scanFiles = async (ctx) => {
   }
 };
 
-// Resolves symlinks (e.g. macOS /var -> /private/var); for a path that does not exist yet, resolves its folder.
+// Resolves symlinks and Windows 8.3 short names (macOS /var -> /private/var, RUNNER~1 -> runneradmin).
+// For a path that does not exist yet (an agent writing a new file), resolves its nearest existing folder.
 const realPath = (p) => {
-  try {
-    return fs.realpathSync.native(p);
-  } catch {
+  const rest = [];
+  let cur = path.resolve(p);
+  for (;;) {
     try {
-      return path.join(fs.realpathSync.native(path.dirname(p)), path.basename(p));
+      return path.join(fs.realpathSync.native(cur), ...rest);
     } catch {
-      return p;
+      const parent = path.dirname(cur);
+      if (parent === cur) return p;
+      rest.unshift(path.basename(cur));
+      cur = parent;
     }
   }
 };
