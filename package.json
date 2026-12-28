@@ -1,0 +1,19 @@
+{
+  "name": "gitleaks-secret-scanner-repo",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Repository root, used only by the pre-commit framework (.pre-commit-hooks.yaml). The npm package is in gitleaks-precommit/.",
+  "license": "MIT",
+  "bin": {
+    "gitleaks-secret-scanner": "gitleaks-precommit/bin/cli.js"
+  },
+  "files": [
+    "gitleaks-precommit/bin",
+    "gitleaks-precommit/lib",
+    "gitleaks-precommit/templates",
+    "gitleaks-precommit/package.json"
+  ],
+  "engines": {
+    "node": ">=18"
+  }
+}

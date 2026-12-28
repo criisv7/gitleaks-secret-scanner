@@ -1,0 +1,126 @@
+"use strict";
+
+const fs = require("fs");
+const path = require("path");
+
+const { sha256, toPosix, UserError } = require("./util");
+
+const COMMIT_RE = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i;
+
+const fingerprintOf = (f) => `${f.Commit ? `${f.Commit}:` : ""}${f.File}:${f.RuleID}:${f.StartLine}`;
+
+// Makes paths repo-relative/posix and drops data that belongs to throwaway scan commits.
+const normalize = (findings, { stripCommit = false, pathPrefix = null } = {}) =>
+  findings.map((raw) => {
+    const f = { ...raw };
+    let file = String(f.File || "");
+    if (pathPrefix && path.isAbsolute(file)) file = path.relative(pathPrefix, file);
+    f.File = toPosix(file).replace(/^\.\//, "");
+    // gitleaks counts the preceding newline in columns after line 1 (8.18 to 8.30 at least): make them 1-based.
+    if (f.StartLine > 1 && f.StartColumn > 1) f.StartColumn -= 1;
+    if (f.EndLine > 1 && f.EndColumn > 1) f.EndColumn -= 1;
+    if (stripCommit) {
+      for (const k of ["Commit", "Author", "Email", "Date", "Message", "Link"]) delete f[k];
+    }
+    f.Fingerprint = fingerprintOf(f);
+    return f;
+  });
+
+// Parses `.gitleaksignore`: `[commit:]file:rule:line`, file paths may contain colons.
+const parseIgnoreFile = (text) =>
+  text
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l && !l.startsWith("#"))
+    .map((line) => {
+      const parts = line.split(":");
+      if (parts.length < 3) return null;
+      const lineNo = parts.pop();
+      const rule = parts.pop();
+      const commit = parts.length > 1 && COMMIT_RE.test(parts[0]) ? parts.shift() : null;
+      return { commit, file: toPosix(parts.join(":")), rule, line: Number(lineNo) };
+    })
+    .filter(Boolean);
+
+const loadIgnoreEntries = (repoRoot, ignorePath) => {
+  const candidates = ignorePath ? [path.resolve(ignorePath)] : [path.join(repoRoot, ".gitleaksignore")];
+  const entries = [];
+  for (let p of candidates) {
+    if (fs.existsSync(p) && fs.statSync(p).isDirectory()) p = path.join(p, ".gitleaksignore");
+    if (fs.existsSync(p)) entries.push(...parseIgnoreFile(fs.readFileSync(p, "utf8")));
+  }
+  return entries;
+};
+
+const isIgnored = (f, entries) =>
+  entries.some((e) => e.file === f.File && e.rule === f.RuleID && e.line === f.StartLine && (!e.commit || e.commit === f.Commit));
+
+// Baseline entries match on file + rule + SHA-256 of the secret ("Digest"), so they survive line moves
+// and new commits. The field is not called e.g. "SecretHash": gitleaks' generic-api-key rule flags that.
+const secretHash = (f) => (f.Secret && f.Secret !== "REDACTED" ? sha256(f.Secret) : null);
+
+const loadBaseline = (baselinePath) => {
+  if (!fs.existsSync(baselinePath)) throw new UserError(`Baseline file not found: ${baselinePath}`, "Create one with --create-baseline.");
+  let data;
+  try {
+    data = JSON.parse(fs.readFileSync(baselinePath, "utf8"));
+  } catch (err) {
+    throw new UserError(`Baseline file is not valid JSON: ${baselinePath} (${err.message})`);
+  }
+  const list = Array.isArray(data) ? data : data.findings || [];
+  return list.map((b) => ({
+    file: toPosix(String(b.File || "")),
+    rule: b.RuleID,
+    hash: b.Digest || secretHash(b),
+    line: b.StartLine,
+  }));
+};
+
+const inBaseline = (f, baseline) => {
+  const hash = secretHash(f);
+  return baseline.some((b) => b.file === f.File && b.rule === f.RuleID && (b.hash && hash ? b.hash === hash : b.line === f.StartLine));
+};
+
+const toBaselineEntry = (f) => ({
+  RuleID: f.RuleID,
+  Description: f.Description,
+  File: f.File,
+  StartLine: f.StartLine,
+  Digest: secretHash(f),
+  Fingerprint: f.Fingerprint,
+});
+
+const writeBaseline = (findings, baselinePath, meta) => {
+  const doc = {
+    tool: "gitleaks-secret-scanner",
+    note: "Known findings to ignore. Secrets are stored only as SHA-256 hashes.",
+    createdAt: new Date().toISOString(),
+    ...meta,
+    findings: findings.map(toBaselineEntry),
+  };
+  fs.mkdirSync(path.dirname(path.resolve(baselinePath)), { recursive: true });
+  fs.writeFileSync(baselinePath, JSON.stringify(doc, null, 2) + "\n");
+};
+
+const dedupe = (findings) => {
+  const seen = new Set();
+  return findings.filter((f) => {
+    const key = `${f.Fingerprint}\u0000${f.Secret || ""}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+};
+
+module.exports = {
+  normalize,
+  parseIgnoreFile,
+  loadIgnoreEntries,
+  isIgnored,
+  loadBaseline,
+  inBaseline,
+  writeBaseline,
+  dedupe,
+  fingerprintOf,
+  secretHash,
+};

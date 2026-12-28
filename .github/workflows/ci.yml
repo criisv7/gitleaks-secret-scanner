@@ -1,0 +1,114 @@
+name: CI
+
+on:
+  push:
+    branches: [main, "release/**"]
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: test (${{ matrix.os }}, node ${{ matrix.node }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        node: [18, 20, 22]
+    defaults:
+      run:
+        working-directory: gitleaks-precommit
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - run: npm ci
+      - run: npm run lint
+      - run: npm test
+        env:
+          GITHUB_TOKEN: ${{ github.token }} # only sent to api.github.com, for the "latest" lookup rate limit
+
+  old-engine:
+    name: test (gitleaks ${{ matrix.engine }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: ["8.18.4", "8.24.3"]
+    defaults:
+      run:
+        working-directory: gitleaks-precommit
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm run test:offline
+        env:
+          GSS_TEST_ENGINE: ${{ matrix.engine }}
+
+  package:
+    name: package contents
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Pack and install the tarball into a clean project
+        run: |
+          set -euo pipefail
+          cd gitleaks-precommit
+          npm pack --pack-destination "$RUNNER_TEMP"
+          mkdir "$RUNNER_TEMP/proj" && cd "$RUNNER_TEMP/proj"
+          git init -q -b main . && npm init -y >/dev/null
+          npm install --no-audit --no-fund "$RUNNER_TEMP"/gitleaks-secret-scanner-*.tgz
+          npx gitleaks-secret-scanner --version
+          npx gitleaks-secret-scanner --doctor
+      - name: README copies are in sync
+        run: diff README.md gitleaks-precommit/README.md
+
+  action:
+    name: action self-test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Scan this repository's changes
+        id: scan
+        uses: ./
+        with:
+          mode: ${{ github.event_name == 'workflow_dispatch' && 'history' || 'ci' }}
+          sarif: "true"
+      - run: test "${{ steps.scan.outputs.exit-code }}" = "0"
+
+  vscode-extension:
+    name: VS Code extension
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: vscode-extension
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm test
+      - run: xvfb-run -a npm run test:host
+      - run: npm run package
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vscode-extension
+          path: vscode-extension/*.vsix

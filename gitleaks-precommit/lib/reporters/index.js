@@ -1,0 +1,173 @@
+"use strict";
+
+const fs = require("fs");
+const path = require("path");
+
+const pkg = require("../../package.json");
+const { DEFAULT_REPORT_PATHS } = require("../constants");
+const { sha256 } = require("../util");
+const { renderHtml } = require("./html");
+
+const redactSecret = (secret, percent) => {
+  if (!secret) return secret;
+  const keep = Math.floor(secret.length * (1 - percent / 100));
+  return keep > 0 ? `${secret.slice(0, keep)}...` : "REDACTED";
+};
+
+// Reports never carry raw secrets unless includeSecrets is set.
+const prepare = (findings, { includeSecrets = false, redactPercent = 100 } = {}) =>
+  includeSecrets
+    ? findings
+    : findings.map((f) => {
+        const red = redactSecret(f.Secret, redactPercent);
+        return { ...f, Secret: red, Match: f.Match && f.Secret ? f.Match.split(f.Secret).join(red) : f.Match };
+      });
+
+const CSV_COLUMNS = ["RuleID", "Commit", "File", "SymlinkFile", "Secret", "Match", "StartLine", "EndLine", "StartColumn", "EndColumn", "Author", "Message", "Date", "Email", "Fingerprint", "Tags"];
+
+// Quotes every cell and neutralises spreadsheet formula prefixes.
+const csvCell = (v) => {
+  let s = Array.isArray(v) ? v.join(" ") : v === undefined || v === null ? "" : String(v);
+  if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+  return `"${s.replace(/"/g, '""')}"`;
+};
+
+const toCsv = (findings) => [CSV_COLUMNS.join(","), ...findings.map((f) => CSV_COLUMNS.map((c) => csvCell(f[c])).join(","))].join("\n") + "\n";
+
+const xml = (s) =>
+  String(s === undefined || s === null ? "" : s)
+    .replace(/[^\x09\x0A\x0D\x20-\uD7FF\uE000-\uFFFD]/g, "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;");
+
+const toJunit = (findings) => {
+  const cases = findings.length
+    ? findings
+        .map(
+          (f) =>
+            `    <testcase classname="${xml(f.RuleID)}" name="${xml(`${f.File}:${f.StartLine}`)}">\n` +
+            `      <failure message="${xml(f.Description)}" type="${xml(f.RuleID)}">${xml(`${f.Description}\nFile: ${f.File}\nLine: ${f.StartLine}\nFingerprint: ${f.Fingerprint}`)}</failure>\n` +
+            `    </testcase>`,
+        )
+        .join("\n")
+    : `    <testcase classname="gitleaks" name="no secrets detected"/>`;
+  return (
+    `<?xml version="1.0" encoding="UTF-8"?>\n<testsuites>\n  <testsuite name="gitleaks" tests="${Math.max(findings.length, 1)}" failures="${findings.length}">\n` +
+    `${cases}\n  </testsuite>\n</testsuites>\n`
+  );
+};
+
+const toSarif = (findings, meta) => {
+  const rules = [...new Map(findings.map((f) => [f.RuleID, { id: f.RuleID, name: f.RuleID, shortDescription: { text: f.Description || f.RuleID } }])).values()];
+  return JSON.stringify(
+    {
+      $schema: "https://json.schemastore.org/sarif-2.1.0.json",
+      version: "2.1.0",
+      runs: [
+        {
+          tool: {
+            driver: {
+              name: "gitleaks",
+              semanticVersion: meta.engineVersion || undefined,
+              informationUri: "https://github.com/gitleaks/gitleaks",
+              rules,
+            },
+          },
+          results: findings.map((f) => ({
+            ruleId: f.RuleID,
+            level: "error",
+            message: { text: `${f.RuleID} has detected a secret in ${f.File}.` },
+            locations: [
+              {
+                physicalLocation: {
+                  artifactLocation: { uri: f.File },
+                  region: {
+                    startLine: f.StartLine || 1,
+                    endLine: f.EndLine || f.StartLine || 1,
+                    startColumn: f.StartColumn || 1,
+                    endColumn: Math.max((f.EndColumn || 1) + 1, (f.StartColumn || 1) + 1),
+                    snippet: { text: f.Secret || "" },
+                  },
+                },
+              },
+            ],
+            partialFingerprints: {
+              ...(f.Commit ? { commitSha: f.Commit } : {}),
+              fingerprint: f.Fingerprint,
+            },
+          })),
+        },
+      ],
+    },
+    null,
+    2,
+  );
+};
+
+const gitlabTime = (d) => d.toISOString().slice(0, 19);
+
+const uuidFrom = (s) => {
+  const h = sha256(s);
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20, 32)}`;
+};
+
+// GitLab secret detection report (schema 15.x), shown in the merge request security widget.
+const toGitlab = (findings, meta) =>
+  JSON.stringify(
+    {
+      version: "15.0.7",
+      vulnerabilities: findings.map((f) => ({
+        id: uuidFrom(`${f.Fingerprint}:${f.Secret || ""}`),
+        name: f.Description || f.RuleID,
+        description: `${f.Description || f.RuleID} detected by gitleaks rule ${f.RuleID}.`,
+        severity: "Critical",
+        location: { file: f.File, start_line: f.StartLine, end_line: f.EndLine || f.StartLine, commit: { sha: f.Commit || meta.head || "0000000" } },
+        identifiers: [{ type: "gitleaks_rule_id", name: `Gitleaks rule ID ${f.RuleID}`, value: f.RuleID }],
+      })),
+      scan: {
+        analyzer: { id: "gitleaks-secret-scanner", name: "gitleaks-secret-scanner", version: pkg.version, vendor: { name: "gitleaks-secret-scanner" } },
+        scanner: { id: "gitleaks", name: "Gitleaks", version: meta.engineVersion || "unknown", vendor: { name: "Gitleaks" }, url: "https://github.com/gitleaks/gitleaks" },
+        type: "secret_detection",
+        start_time: gitlabTime(meta.startedAt),
+        end_time: gitlabTime(meta.finishedAt),
+        status: "success",
+      },
+    },
+    null,
+    2,
+  );
+
+const RENDERERS = {
+  json: (f) => JSON.stringify(f, null, 2) + "\n",
+  csv: toCsv,
+  junit: toJunit,
+  sarif: toSarif,
+  gitlab: toGitlab,
+  html: renderHtml,
+};
+
+/**
+ * Writes each requested report. reports: [{ format, path? }]
+ * @returns {string[]} written paths
+ */
+const writeReports = (reports, findings, meta, secretOpts) => {
+  const safe = prepare(findings, secretOpts);
+  return reports.map(({ format, path: p }) => {
+    const out = p || DEFAULT_REPORT_PATHS[format];
+    fs.mkdirSync(path.dirname(path.resolve(out)), { recursive: true });
+    fs.writeFileSync(out, RENDERERS[format](safe, meta));
+    return out;
+  });
+};
+
+// GitHub Actions workflow commands; values must escape %, CR, LF (and , : in properties).
+const ghEscapeData = (s) => String(s).replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A");
+const ghEscapeProp = (s) => ghEscapeData(s).replace(/:/g, "%3A").replace(/,/g, "%2C");
+
+const githubAnnotations = (findings) =>
+  findings.map((f) => `::error file=${ghEscapeProp(f.File)},line=${f.StartLine},title=${ghEscapeProp(`Secret detected: ${f.RuleID}`)}::${ghEscapeData(`${f.Description} (fingerprint ${f.Fingerprint})`)}`);
+
+module.exports = { writeReports, prepare, redactSecret, toCsv, toJunit, toSarif, toGitlab, githubAnnotations, RENDERERS };

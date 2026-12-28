@@ -1,0 +1,148 @@
+"use strict";
+
+const fs = require("fs");
+const path = require("path");
+const { execFileSync } = require("child_process");
+
+const G = require("./git");
+const { HOOK_MARKER } = require("./constants");
+const { toPosix, UserError } = require("./util");
+
+const HELP_URL = "https://github.com/criisv7/gitleaks-secret-scanner#gui-git-clients";
+
+const defaultCommand = (hook) => `npx gitleaks-secret-scanner${hook === "pre-push" ? " --diff-mode push" : ""}`;
+
+// Fails closed with a clear message when a GUI git client runs hooks without node on PATH.
+const npxGuard = `command -v npx >/dev/null 2>&1 || { echo "gitleaks-secret-scanner: npx not found on PATH, cannot scan for secrets. See ${HELP_URL}" >&2; exit 1; }`;
+
+const hookBlock = (command, cdPath) => {
+  const lines = [HOOK_MARKER];
+  if (/^\s*npx\s/.test(command)) lines.push(npxGuard);
+  lines.push(cdPath ? `cd "${cdPath}" && ${command}` : command);
+  return lines.join("\n") + "\n";
+};
+
+const alreadyConfigured = (content) => content.includes(HOOK_MARKER) || /^\s*(npx\s+)?gitleaks-secret-scanner\b/m.test(content);
+
+const detectPackageManager = (dir) => {
+  if (fs.existsSync(path.join(dir, "pnpm-lock.yaml"))) return { name: "pnpm", args: ["add", "-D", "husky"] };
+  if (fs.existsSync(path.join(dir, "yarn.lock"))) return { name: "yarn", args: ["add", "-D", "husky"] };
+  if (fs.existsSync(path.join(dir, "bun.lockb")) || fs.existsSync(path.join(dir, "bun.lock"))) return { name: "bun", args: ["add", "-d", "husky"] };
+  return { name: "npm", args: ["install", "--save-dev", "husky"] };
+};
+
+const installedHuskyVersion = (projectDir) => {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(projectDir, "node_modules", "husky", "package.json"), "utf8")).version;
+  } catch {
+    return null;
+  }
+};
+
+const huskyBin = (projectDir) => path.join(projectDir, "node_modules", ".bin", process.platform === "win32" ? "husky.cmd" : "husky");
+
+const writeHookFile = (file, block, { shebang }) => {
+  if (fs.existsSync(file)) {
+    const content = fs.readFileSync(file, "utf8");
+    if (alreadyConfigured(content)) return "unchanged";
+    fs.writeFileSync(file, `${content}${content.endsWith("\n") ? "" : "\n"}\n${block}`, { mode: 0o755 });
+    fs.chmodSync(file, 0o755);
+    return "appended";
+  }
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, `${shebang ? "#!/bin/sh\n" : ""}${block}`, { mode: 0o755 });
+  fs.chmodSync(file, 0o755);
+  return "created";
+};
+
+/**
+ * Sets up husky (v9+) and adds the scanner to a husky hook.
+ * Works when package.json lives in a sub-folder of the git repository (monorepos).
+ */
+const setupHusky = ({ hook = "pre-commit", command, cwd = process.cwd(), log = console.log, install = true } = {}) => {
+  const root = G.repoRoot(cwd);
+  const projectDir = path.resolve(cwd);
+  const pkgPath = path.join(projectDir, "package.json");
+  if (!fs.existsSync(pkgPath)) throw new UserError("No package.json in the current directory.", "Run --setup-husky from your npm project folder, or use --setup-git-hook.");
+
+  let version = installedHuskyVersion(projectDir);
+  if (!version && install) {
+    const pm = detectPackageManager(projectDir);
+    log(`Installing husky with ${pm.name}...`);
+    try {
+      execFileSync(pm.name, pm.args, { cwd: projectDir, stdio: "inherit", shell: process.platform === "win32" });
+    } catch (err) {
+      throw new UserError(`Could not install husky: ${err.message}`, `Install it yourself (${pm.name} ${pm.args.join(" ")}) and re-run --setup-husky.`);
+    }
+    version = installedHuskyVersion(projectDir);
+  }
+  if (!version) throw new UserError("husky is not installed.", "Install husky (npm install --save-dev husky) and re-run --setup-husky.");
+  if (Number(version.split(".")[0]) < 9) {
+    throw new UserError(`husky ${version} is installed; gitleaks-secret-scanner 3.x supports husky 9+.`, "Upgrade husky (npm install --save-dev husky@latest), or use --setup-git-hook.");
+  }
+
+  const relProject = toPosix(path.relative(root, projectDir));
+  const huskyDir = relProject ? `${relProject}/.husky` : ".husky";
+  const relRoot = relProject ? toPosix(path.relative(projectDir, root)) : "";
+
+  // `husky [dir]` must run from the repository root; it sets core.hooksPath.
+  execFileSync(huskyBin(projectDir), relProject ? [huskyDir] : [], { cwd: root, stdio: "pipe", shell: process.platform === "win32" });
+
+  const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
+  const prepare = relProject ? `cd ${relRoot} && husky ${huskyDir}` : "husky";
+  pkg.scripts = pkg.scripts || {};
+  if (!pkg.scripts.prepare || !pkg.scripts.prepare.includes("husky")) {
+    pkg.scripts.prepare = pkg.scripts.prepare ? `${pkg.scripts.prepare} && ${prepare}` : prepare;
+    fs.writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + "\n");
+    log(`Added "prepare": "${pkg.scripts.prepare}" to package.json.`);
+  }
+
+  const hookFile = path.join(projectDir, ".husky", hook);
+  const status = writeHookFile(hookFile, hookBlock(command || defaultCommand(hook), relProject || null), { shebang: false });
+  log(`${status === "unchanged" ? "Already configured" : status === "created" ? "Created" : "Updated"}: ${toPosix(path.relative(projectDir, hookFile))} (husky ${version})`);
+  return { hookFile, status, huskyVersion: version };
+};
+
+/** Writes a plain git hook (no husky, works for any language). */
+const setupGitHook = ({ hook = "pre-commit", command, cwd = process.cwd(), force = false, log = console.log } = {}) => {
+  const root = G.repoRoot(cwd);
+  const hooksPathCfg = (G.tryGit(["config", "--get", "core.hooksPath"], { cwd: root }) || "").trim();
+  if (hooksPathCfg && /\.husky/.test(hooksPathCfg)) {
+    throw new UserError(`This repository uses husky (core.hooksPath=${hooksPathCfg}).`, "Use --setup-husky instead, so husky does not overwrite the hook.");
+  }
+  const hooksDir = hooksPathCfg ? path.resolve(root, hooksPathCfg) : G.gitPath("hooks", root);
+  const hookFile = path.join(hooksDir, hook);
+  const block = hookBlock(command || defaultCommand(hook));
+  if (fs.existsSync(hookFile) && !alreadyConfigured(fs.readFileSync(hookFile, "utf8"))) {
+    if (!force) {
+      throw new UserError(`${hookFile} already exists and was not created by gitleaks-secret-scanner.`, "Add the scanner command to it yourself, or re-run with --force (the old hook is saved as <hook>.backup).");
+    }
+    fs.renameSync(hookFile, `${hookFile}.backup`);
+    log(`Saved the existing hook as ${hook}.backup.`);
+  }
+  const status = writeHookFile(hookFile, block, { shebang: true });
+  log(`${status === "unchanged" ? "Already configured" : "Created"}: ${hookFile}`);
+  return { hookFile, status };
+};
+
+/** Lists hook files that run the scanner, for `--doctor`. */
+const findInstalledHooks = (root) => {
+  const dirs = new Set();
+  const hooksPathCfg = (G.tryGit(["config", "--get", "core.hooksPath"], { cwd: root }) || "").trim();
+  dirs.add(G.gitPath("hooks", root));
+  if (hooksPathCfg) {
+    const abs = path.resolve(root, hooksPathCfg);
+    dirs.add(abs);
+    if (path.basename(abs) === "_") dirs.add(path.dirname(abs)); // husky v9: .husky/_ wraps .husky/<hook>
+  }
+  const found = [];
+  for (const dir of dirs) {
+    for (const hook of ["pre-commit", "pre-push"]) {
+      const f = path.join(dir, hook);
+      if (fs.existsSync(f) && alreadyConfigured(fs.readFileSync(f, "utf8"))) found.push(f);
+    }
+  }
+  return { found, hooksPath: hooksPathCfg || null };
+};
+
+module.exports = { setupHusky, setupGitHook, findInstalledHooks, hookBlock, defaultCommand, detectPackageManager, alreadyConfigured };

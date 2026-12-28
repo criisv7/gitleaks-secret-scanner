@@ -1,0 +1,28 @@
+# pre-commit framework hooks (https://pre-commit.com). Usage in .pre-commit-config.yaml:
+#
+#   repos:
+#     - repo: https://github.com/criisv7/gitleaks-secret-scanner
+#       rev: v3.0.0-beta.1
+#       hooks:
+#         - id: gitleaks-secret-scanner          # staged changes, on commit
+#         - id: gitleaks-secret-scanner-push     # commits being pushed, on push
+#
+# The engine is downloaded once to ~/.gitleaks-cache and checked against bundled SHA-256 checksums.
+- id: gitleaks-secret-scanner
+  name: Detect secrets (gitleaks)
+  description: Scan staged changes for secrets with gitleaks.
+  entry: gitleaks-secret-scanner
+  language: node
+  pass_filenames: false
+  always_run: true
+  stages: [pre-commit]
+  minimum_pre_commit_version: "3.2.0"
+- id: gitleaks-secret-scanner-push
+  name: Detect secrets in pushed commits (gitleaks)
+  description: Scan the commits being pushed for secrets with gitleaks.
+  entry: gitleaks-secret-scanner --diff-mode push
+  language: node
+  pass_filenames: false
+  always_run: true
+  stages: [pre-push]
+  minimum_pre_commit_version: "3.2.0"

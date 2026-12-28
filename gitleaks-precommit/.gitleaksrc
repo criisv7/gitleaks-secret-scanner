@@ -1,14 +1,3 @@
 {
-
-  "version": "8.30.0",
-  "verbosity": "info",
-  "outputFormat": "json", 
-  "redactOutput": false,
-  "additionalArgs": [
-    "--log-opts=-I" 
-  ],
-  "exclusions": [
-    "package-lock.json",
-    "yarn.lock"
-  ]
+  "diffMode": "staged"
 }

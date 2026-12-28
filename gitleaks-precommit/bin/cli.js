@@ -1,260 +1,209 @@
 #!/usr/bin/env node
-const { installGitleaks } = require("../lib/installer");
-const { runScan, runPassThroughCommand } = require("../lib/scanner");
+"use strict";
+
+const pkg = require("../package.json");
 const { loadConfig } = require("../lib/config");
-const { showAttribution, version, options } = require("../lib/attribution");
-const { selectVersion, manageVersions } = require("../lib/version-manager");
-const { setupHusky } = require("../lib/husky-installer");
+const api = require("../lib/index");
+const cmd = require("../lib/commands");
+const hooks = require("../lib/hooks");
+const I = require("../lib/installer");
+const G = require("../lib/git");
+const { writeReports, prepare, githubAnnotations, RENDERERS } = require("../lib/reporters");
+const { runAgentHook } = require("../lib/agent-hook");
+const { writeBaseline } = require("../lib/findings");
+const { EXIT } = require("../lib/constants");
+const { paint, UserError } = require("../lib/util");
 
-async function main() {
-  const args = process.argv.slice(2);
-  if (args.includes("--options")) {
-    options();
-    return { exitCode: 0 };
-  }
-  if (args.includes("--about")) {
-    showAttribution();
-    return { exitCode: 0 };
-  }
-  if (args.includes("--version")) {
-    version();
-    return { exitCode: 0 };
-  }
-  if (args.includes("--engine-version")) {
-    await showEngineVersion();
-    return { exitCode: 0 };
-  }
-  if (args.includes("--init")) {
-    await initConfig();
-    return { exitCode: 0 };
-  }
-  if (args.includes("--setup-husky")) {
-    // Extract custom command if provided
-    const commandIndex = args.indexOf("--command");
-    const customCommand =
-      commandIndex !== -1 && args[commandIndex + 1]
-        ? args[commandIndex + 1]
-        : undefined;
+const err = paint(process.stderr);
+const outp = paint(process.stdout);
 
-    await setupHusky({ command: customCommand });
-    return { exitCode: 0 };
-  }
-  if (args.includes("--select-version")) {
-    const selectedVersion = await selectVersion();
-    const config = { version: selectedVersion };
-    await installGitleaks(config);
-    console.log(
-      `✅ Gitleaks version ${selectedVersion} installed successfully.`
-    );
-    return { exitCode: 0 };
-  }
-  if (args.includes("--manage-versions")) {
-    await manageVersions();
-    return { exitCode: 0 };
-  }
-  if (args.includes("--clean-all")) {
-    await cleanAllVersions();
-    return { exitCode: 0 };
-  }
-  if (args.includes("--install-only")) {
-    const config = await loadConfig();
-    await installGitleaks(config);
-    console.log("✅ Gitleaks installation complete.");
-    return { exitCode: 0 };
-  }
+const STDIN_TIMEOUT_MS = 3000;
 
-  const passThroughCommands = ["help", "version", "protect"];
-  if (passThroughCommands.includes(args[0]) || args.includes("--help")) {
-    const binaryPath = await installGitleaks({}); // Ensure gitleaks is installed
-    const exitCode = await runPassThroughCommand(binaryPath, args);
-    return { exitCode };
-  }
+// git pipes ref lines to pre-push hooks (and agents pipe hook JSON); read without hanging on a terminal.
+const readStdin = () =>
+  new Promise((resolve) => {
+    if (process.stdin.isTTY) return resolve("");
+    let data = "";
+    const done = () => {
+      clearTimeout(timer);
+      process.stdin.removeAllListeners();
+      process.stdin.pause();
+      resolve(data);
+    };
+    const timer = setTimeout(done, STDIN_TIMEOUT_MS);
+    process.stdin.setEncoding("utf8");
+    process.stdin.on("data", (d) => (data += d));
+    process.stdin.on("end", done);
+    process.stdin.on("error", done);
+  });
 
-  const config = await loadConfig();
-  const binaryPath = await installGitleaks(config);
-  const foundSecrets = await runScan(binaryPath, config);
-  return { foundSecrets };
-}
-
-async function initConfig() {
-  const fs = require("fs-extra");
-  const path = require("path");
-  const targetPath = path.join(process.cwd(), ".gitleaks.toml");
-  if (fs.existsSync(targetPath)) {
-    console.log("ℹ️ .gitleaks.toml already exists in this project");
-    return;
-  }
-  const templatePath = path.join(__dirname, "../templates/default.toml");
-  await fs.copy(templatePath, targetPath);
-  console.log("✅ Created .gitleaks.toml configuration file");
-}
-
-async function showEngineVersion() {
-  const { execSync } = require("child_process");
-  const path = require("path");
-  const os = require("os");
-  const fs = require("fs");
-
+const configRoot = () => {
   try {
-    const config = await loadConfig();
-    const binaryPath = await installGitleaks(config);
+    return G.repoRoot(process.cwd());
+  } catch {
+    return process.cwd();
+  }
+};
 
-    console.log("\n📊 Gitleaks Engine Information:\n");
+const printFindings = (result) => {
+  const { findings, mode, durationMs, engine, suppressed } = result;
+  const meta = outp.dim(`(${mode}, ${durationMs} ms, gitleaks ${engine.version || "unknown"})`);
+  const hidden = suppressed.ignoreFile + suppressed.baseline;
+  const hiddenNote = hidden ? outp.dim(`  ${hidden} known finding(s) suppressed by .gitleaksignore/baseline.`) : "";
+  if (findings.length === 0) {
+    console.log(`${outp.green("✔ No secrets found")} ${meta}`);
+    if (hiddenNote) console.log(hiddenNote);
+    return;
+  }
+  console.log(`${outp.red(`✖ ${findings.length} secret(s) found`)} ${meta}\n`);
+  for (const f of findings) {
+    console.log(`  ${outp.bold(f.RuleID)}  ${f.Description || ""}`);
+    console.log(`  ${outp.cyan(`${f.File}:${f.StartLine}`)}`);
+    const who = [f.Commit && f.Commit.slice(0, 8), f.Author, f.Date && f.Date.slice(0, 10)].filter(Boolean).join(" · ");
+    if (who) console.log(`  ${outp.dim(who)}`);
+    console.log(`  ${outp.dim(`fingerprint ${f.Fingerprint}`)}\n`);
+  }
+  if (hiddenNote) console.log(`${hiddenNote}\n`);
+  console.log(outp.bold("What to do:"));
+  console.log("  • Remove the secret and rotate it: treat it as exposed.");
+  if (["history", "push", "ci"].includes(mode)) console.log("  • Already in git history? Rotate it; rewriting history (git filter-repo) alone is not enough.");
+  console.log('  • False positive? Add a "gitleaks:allow" comment on the line, or its fingerprint to .gitleaksignore.');
+};
 
-    // Get version from binary
-    try {
-      const versionOutput = execSync(`"${binaryPath}" version`, {
-        encoding: "utf8",
-        stdio: ["pipe", "pipe", "pipe"],
+const runScan = async (config) => {
+  if (process.env.GITLEAKS_SKIP === "1") {
+    process.stderr.write(err.yellow("⚠️  GITLEAKS_SKIP=1: secret scan skipped.\n"));
+    return EXIT.CLEAN;
+  }
+  const machine = config.format === "json" || config.format === "gitlab";
+  const log = config.quiet || machine ? () => {} : (m) => process.stderr.write(`${err.dim(m)}\n`);
+  const startedAt = new Date();
+  const result = await api.scan({
+    mode: config.diffMode,
+    version: config.version,
+    binaryPath: config.binaryPath,
+    useSystemBinary: config.useSystemBinary,
+    configPath: config.configPath,
+    ignorePath: config.ignorePath,
+    baselinePath: config.createBaseline ? undefined : config.baselinePath,
+    depth: config.depth,
+    base: config.base,
+    head: config.head,
+    pushRefs: config.diffMode === "push" ? await readStdin() : undefined,
+    files: config.files,
+    cache: config.cache,
+    passThrough: config.passThrough,
+    verbose: config.verbose,
+    log,
+  });
+  const finishedAt = new Date();
+
+  if (config.createBaseline) {
+    writeBaseline(result.findings, config.createBaseline, { mode: result.mode, engineVersion: result.engine.version });
+    console.log(`✅ Baseline with ${result.findings.length} finding(s) written to ${config.createBaseline}. Use it with --baseline-path ${config.createBaseline}.`);
+    return EXIT.CLEAN;
+  }
+
+  const secretOpts = { includeSecrets: config.includeSecrets, redactPercent: config.redactPercent };
+  const meta = { mode: result.mode, engineVersion: result.engine.version, durationMs: result.durationMs, range: result.range, head: result.range && result.range.head, startedAt, finishedAt };
+  const written = writeReports(config.reports, result.findings, meta, secretOpts);
+
+  const annotate = config.format === "github" || (process.env.GITHUB_ACTIONS === "true" && config.annotations && config.format === "pretty");
+  if (config.format === "json") {
+    process.stdout.write(`${JSON.stringify({ scanner: pkg.version, ...result, findings: prepare(result.findings, secretOpts), reportPaths: written }, null, 2)}\n`);
+  } else if (config.format === "gitlab") {
+    process.stdout.write(`${RENDERERS.gitlab(prepare(result.findings, secretOpts), meta)}\n`);
+  } else if (config.format === "github") {
+    console.log(result.findings.length ? `${result.findings.length} secret(s) found (${result.mode}).` : `No secrets found (${result.mode}).`);
+  } else if (!config.quiet || result.findings.length) {
+    printFindings(result);
+  }
+  if (!config.quiet && !machine) written.forEach((p) => process.stderr.write(`${err.dim(`Report written: ${p}`)}\n`));
+  if (annotate && result.findings.length) process.stdout.write(`${githubAnnotations(result.findings).join("\n")}\n`);
+  if (result.findings.length && config.warnOnly) {
+    process.stderr.write(err.yellow("--warn-only: exiting 0 despite findings.\n"));
+    return EXIT.CLEAN;
+  }
+  return result.findings.length ? EXIT.FINDINGS : EXIT.CLEAN;
+};
+
+const main = async () => {
+  const config = loadConfig(process.argv.slice(2), configRoot());
+  config.warnings.forEach((w) => process.stderr.write(err.yellow(`⚠️  ${w}\n`)));
+  const log = (m) => console.log(m);
+  switch (config.commands[0]) {
+    case "help":
+      cmd.help();
+      return EXIT.CLEAN;
+    case "about":
+      cmd.about();
+      return EXIT.CLEAN;
+    case "version":
+      console.log(`${pkg.name} v${pkg.version}`);
+      console.log(`gitleaks engine ${await cmd.engineVersionOffline(config)}`);
+      return EXIT.CLEAN;
+    case "agent-hook": {
+      const res = await runAgentHook(await readStdin(), {
+        version: config.version,
+        binaryPath: config.binaryPath,
+        useSystemBinary: config.useSystemBinary,
+        configPath: config.configPath,
+        ignorePath: config.ignorePath,
+        passThrough: config.passThrough,
       });
-      console.log(`   Engine Version: ${versionOutput.trim()}`);
-    } catch (error) {
-      console.log("   Engine Version: Could not determine");
+      if (res.stderr) process.stderr.write(`${res.stderr}\n`);
+      return res.code;
     }
-
-    // Show binary location
-    console.log(`   Binary Location: ${binaryPath}`);
-
-    // Show if binary exists
-    const exists = fs.existsSync(binaryPath);
-    console.log(`   Binary Exists: ${exists ? "✅ Yes" : "❌ No"}`);
-
-    // Show cache directory
-    const cacheDir = path.join(os.homedir(), ".gitleaks-cache");
-    console.log(`   Cache Directory: ${cacheDir}`);
-
-    // List installed versions
-    if (fs.existsSync(cacheDir)) {
-      const versions = fs
-        .readdirSync(cacheDir)
-        .filter((dir) => dir.startsWith("v"))
-        .map((dir) => dir.replace("v", ""));
-
-      if (versions.length > 0) {
-        console.log(`   Installed Versions: ${versions.join(", ")}`);
-      } else {
-        console.log("   Installed Versions: None");
-      }
+    case "engine-version":
+      await cmd.engineInfo(config);
+      return EXIT.CLEAN;
+    case "engine-help":
+      return cmd.runEngineCommand(config, ["--help"]);
+    case "engine":
+      return cmd.runEngineCommand(config, config.engineArgs);
+    case "init":
+      cmd.init({ force: config.force });
+      return EXIT.CLEAN;
+    case "setup-husky":
+      hooks.setupHusky({ hook: config.hook, command: config.command, log });
+      return EXIT.CLEAN;
+    case "setup-git-hook":
+      hooks.setupGitHook({ hook: config.hook, command: config.command, force: config.force, log });
+      return EXIT.CLEAN;
+    case "doctor":
+      return cmd.doctor(config);
+    case "select-version":
+      await cmd.selectVersion();
+      return EXIT.CLEAN;
+    case "manage-versions":
+      await cmd.manageVersions({ keep: config.keep });
+      return EXIT.CLEAN;
+    case "clean-all":
+      await cmd.cleanAll({ yes: config.yes });
+      return EXIT.CLEAN;
+    case "install-only": {
+      const engine = await I.resolveEngine({ version: config.version, binaryPath: config.binaryPath, useSystemBinary: config.useSystemBinary, log });
+      console.log(`✅ gitleaks ${engine.version || ""} ready (${engine.source}): ${engine.binaryPath}`);
+      return EXIT.CLEAN;
     }
-
-    console.log("");
-  } catch (error) {
-    console.error(`\n❌ Error checking engine version: ${error.message}\n`);
+    default:
+      return runScan(config);
   }
-}
+};
 
-async function cleanAllVersions() {
-  const fs = require("fs-extra");
-  const path = require("path");
-  const os = require("os");
-  const readline = require("readline");
-
-  const cacheDir = path.join(os.homedir(), ".gitleaks-cache");
-
-  if (!fs.existsSync(cacheDir)) {
-    console.log("\nℹ️  No cached Gitleaks versions found.\n");
-    return;
-  }
-
-  const versions = fs
-    .readdirSync(cacheDir)
-    .filter((dir) => dir.startsWith("v"));
-
-  if (versions.length === 0) {
-    console.log("\nℹ️  No cached Gitleaks versions found.\n");
-    return;
-  }
-
-  console.log("\n🗑️  Delete All Cached Versions");
-  console.log("────────────────────────────────");
-  console.log(`Found ${versions.length} cached version(s):`);
-  versions.forEach((v) => console.log(`  - ${v.replace("v", "")}`));
-  console.log(`\nCache location: ${cacheDir}\n`);
-
-  const rl = readline.createInterface({
-    input: process.stdin,
-    output: process.stdout,
-  });
-
-  return new Promise((resolve) => {
-    rl.question("Delete all cached versions? (y/N): ", (answer) => {
-      rl.close();
-
-      if (answer.toLowerCase() === "y" || answer.toLowerCase() === "yes") {
-        try {
-          fs.removeSync(cacheDir);
-          console.log(
-            `\n✅ Deleted all ${versions.length} cached version(s).\n`
-          );
-        } catch (error) {
-          console.error(`\n❌ Failed to delete cache: ${error.message}\n`);
-        }
-      } else {
-        console.log("\n❌ Cancelled. No versions deleted.\n");
-      }
-
-      resolve();
-    });
-  });
-}
-
+// exitCode (not process.exit) so piped stdout (e.g. --json) is fully flushed.
 main()
-  .then(({ foundSecrets, exitCode }) => {
-    if (foundSecrets === true) {
-      console.error(`\n❌ Secrets were detected.`);
-      process.exit(1);
-    } else if (foundSecrets === false) {
-      console.log("\n✅ Scan complete. No secrets found.");
-      process.exit(0);
-    } else {
-      process.exit(exitCode || 0);
-    }
+  .then((code) => {
+    process.exitCode = code;
   })
-  .catch((error) => {
-    // Detailed error handling with helpful guidance
-    console.error(`\n❌ An unexpected error occurred: ${error.message}\n`);
-
-    // Provide context-specific help
-    if (
-      error.message.includes("ENOENT") ||
-      error.message.includes("no such file")
-    ) {
-      console.log("💡 File not found. Possible solutions:\n");
-      console.log("1. Make sure you're in the correct directory");
-      console.log("2. Check if the file path is correct");
-      console.log("3. Verify the repository is initialized: git status\n");
-    } else if (
-      error.message.includes("permission") ||
-      error.code === "EACCES"
-    ) {
-      console.log("💡 Permission error. Try:\n");
-      console.log("1. Check file/directory permissions");
-      console.log("2. Run with appropriate user privileges");
-      console.log("3. Contact your system administrator\n");
-    } else if (
-      error.message.includes("network") ||
-      error.message.includes("fetch")
-    ) {
-      console.log("💡 Network error. Possible solutions:\n");
-      console.log("1. Check your internet connection");
-      console.log("2. Verify you can access GitHub.com");
-      console.log("3. Check proxy/firewall settings");
-      console.log("4. Try again later\n");
+  .catch((e) => {
+    if (e instanceof UserError) {
+      process.stderr.write(`${err.red(`✖ ${e.message}`)}\n`);
+      if (e.hint) process.stderr.write(`${e.hint.split("\n").map((l) => `  ${l}`).join("\n")}\n`);
     } else {
-      console.log("💡 For help:\n");
-      console.log("1. View options: npx gitleaks-secret-scanner --options");
-      console.log(
-        "2. Check documentation: https://github.com/criisv7/gitleaks-secret-scanner"
-      );
-      console.log(
-        "3. Report issues: https://github.com/criisv7/gitleaks-secret-scanner/issues\n"
-      );
+      process.stderr.write(`${err.red(`✖ Unexpected error: ${e.message}`)}\n`);
+      process.stderr.write(`  Run with DEBUG=1 for a stack trace, and report it at ${pkg.bugs.url}\n`);
     }
-
-    // Include stack trace in verbose mode if DEBUG env var is set
-    if (process.env.DEBUG) {
-      console.error("\n📋 Stack trace (DEBUG mode):\n", error.stack, "\n");
-    }
-
-    process.exit(2);
+    if (process.env.DEBUG) process.stderr.write(`${e.stack}\n`);
+    process.exitCode = EXIT.ERROR;
   });

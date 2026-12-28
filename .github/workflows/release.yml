@@ -1,0 +1,88 @@
+name: Release
+
+# Publishes on a version tag (v3.0.0, v3.0.0-beta.1, ...): the per-platform engine packages first,
+# then the main package with optionalDependencies pointing at them, all with npm provenance.
+#
+# One-time setup (see SECURITY.md / docs/RELEASING.md):
+#   1. Create the npm org "gitleaks-secret-scanner" (for the @gitleaks-secret-scanner/* scope).
+#   2. First publish of each new package needs the NPM_TOKEN secret; afterwards configure npm
+#      Trusted Publishing (this repo + release.yml) for every package and delete the token.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    uses: ./.github/workflows/ci.yml
+
+  publish:
+    needs: test
+    runs-on: ubuntu-latest
+    environment: npm
+    permissions:
+      contents: write # GitHub release + moving the major tag
+      id-token: write # npm provenance / trusted publishing
+    defaults:
+      run:
+        working-directory: gitleaks-precommit
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+      - run: npm install -g npm@latest # trusted publishing needs npm >= 11.5
+
+      - name: Check the tag matches package.json
+        id: meta
+        run: |
+          set -euo pipefail
+          version=$(node -p 'require("./package.json").version')
+          test "v$version" = "$GITHUB_REF_NAME" || { echo "::error::Tag $GITHUB_REF_NAME does not match package.json $version"; exit 1; }
+          case "$version" in *-*) tag=$(echo "${version#*-}" | cut -d. -f1) ;; *) tag=latest ;; esac
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "dist-tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Build platform packages (checksum-verified gitleaks binaries)
+        run: node scripts/build-platform-packages.js dist/platform
+
+      - name: Publish platform packages
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          for dir in dist/platform/*/; do
+            name=$(node -p "require('./$dir/package.json').name")
+            if npm view "$name@${{ steps.meta.outputs.version }}" version >/dev/null 2>&1; then
+              echo "$name@${{ steps.meta.outputs.version }} already published"
+            else
+              (cd "$dir" && npm publish --provenance --access public --tag "${{ steps.meta.outputs.dist-tag }}")
+            fi
+          done
+
+      - name: Publish gitleaks-secret-scanner
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          node scripts/build-platform-packages.js --set-optional-deps
+          npm publish --provenance --access public --tag "${{ steps.meta.outputs.dist-tag }}"
+
+      - name: GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          prerelease=""
+          [ "${{ steps.meta.outputs.dist-tag }}" != "latest" ] && prerelease="--prerelease"
+          gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes "See [CHANGELOG.md](https://github.com/${{ github.repository }}/blob/$GITHUB_REF_NAME/gitleaks-precommit/CHANGELOG.md)." $prerelease
+
+      - name: "Move the major tag (uses: criisv7/gitleaks-secret-scanner@v3)"
+        if: steps.meta.outputs.dist-tag == 'latest'
+        run: |
+          major="v${GITHUB_REF_NAME#v}"; major="${major%%.*}"
+          git tag -f "$major" "$GITHUB_SHA"
+          git push -f origin "refs/tags/$major"

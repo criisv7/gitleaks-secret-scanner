@@ -1,336 +1,377 @@
-# Gitleaks Secret Scanner
+# gitleaks-secret-scanner
 
-[![NPM Version](https://img.shields.io/npm/v/gitleaks-secret-scanner.svg)](https://www.npmjs.com/package/gitleaks-secret-scanner)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![NPM Downloads](https://img.shields.io/npm/dm/gitleaks-secret-scanner.svg)](https://www.npmjs.com/package/gitleaks-secret-scanner)
+[![npm](https://img.shields.io/npm/v/gitleaks-secret-scanner.svg)](https://www.npmjs.com/package/gitleaks-secret-scanner)
+[![npm downloads](https://img.shields.io/npm/dm/gitleaks-secret-scanner.svg)](https://www.npmjs.com/package/gitleaks-secret-scanner)
+[![CI](https://github.com/criisv7/gitleaks-secret-scanner/actions/workflows/ci.yml/badge.svg)](https://github.com/criisv7/gitleaks-secret-scanner/actions/workflows/ci.yml)
+[![license](https://img.shields.io/npm/l/gitleaks-secret-scanner.svg)](LICENSE)
 
-A powerful, intelligent, and safe wrapper for the [Gitleaks](https://github.com/gitleaks/gitleaks) engine.
+Stop secrets before they reach git: pre-commit and pre-push hooks, pull request scans in any CI, and a guard for AI coding agents, all powered by the [Gitleaks](https://github.com/gitleaks/gitleaks) engine.
 
-This tool solves the main challenge of using Gitleaks in a team environment: the setup. It automatically downloads the correct Gitleaks binary for any operating system and architecture, making it incredibly easy to scan for secrets in local pre-commit hooks and CI/CD pipelines without manual intervention.
+- **No install scripts, no runtime dependencies.** The gitleaks binary comes from a per-platform npm package or a one-time download, checked against SHA-256 checksums bundled in this package.
+- **Scans what changed.** Staged lines for commits, the commits being pushed, or the final state of a pull request's files in CI. Base and head are detected on GitHub, GitLab, Bitbucket, Azure and Jenkins.
+- **Reports for every tool.** SARIF, GitLab Secret Detection, JUnit, CSV, JSON and a self-contained HTML report. Secrets are redacted by default.
+- **No telemetry, no silent network calls.** See [Network and privacy](#network-and-privacy).
+- **Works where you do:** git hooks (husky, plain git, the pre-commit framework), a GitHub Action, a GitLab CI component, a guard for AI coding agents, and a [VS Code extension](https://github.com/criisv7/gitleaks-secret-scanner/tree/main/vscode-extension).
 
-## Why Use This Package?
+How it works under the hood, with diagrams: [docs/HOW-IT-WORKS.md](https://github.com/criisv7/gitleaks-secret-scanner/blob/main/docs/HOW-IT-WORKS.md).
 
-While Gitleaks is a phenomenal tool, this package provides a seamless bridge to the Node.js ecosystem, offering several key advantages that go beyond a simple wrapper.
+> **3.0 is in beta.** Install it with `npm i -D gitleaks-secret-scanner@beta`. If you are upgrading from 2.x, read the [migration notes](CHANGELOG.md#migrating-from-2x).
 
-### 🚀 1. Effortless, Zero-Configuration Setup
-The biggest advantage. You no longer need to manually download Gitleaks binaries or write complex scripts to manage different versions for macOS, Windows, and Linux developers on your team. This package handles everything automatically.
+## Contents
 
-🧠 **2. Truly Accurate & Performant CI/CD Scanning**
+- [Quick start](#quick-start)
+- [Scan modes](#scan-modes)
+- [CI/CD](#cicd): [GitHub Actions](#github-actions), [GitLab CI](#gitlab-ci), [other CI](#other-ci)
+- [Git hooks](#git-hooks): [husky](#husky), [plain git hooks](#plain-git-hooks), [pre-commit framework](#pre-commit-framework), [GUI git clients](#gui-git-clients)
+- [AI coding agents](#ai-coding-agents)
+- [VS Code](#vs-code)
+- [Handling findings](#handling-findings)
+- [Reports and output](#reports-and-output)
+- [Configuration](#configuration)
+- [The gitleaks engine](#the-gitleaks-engine)
+- [Network and privacy](#network-and-privacy)
+- [Performance](#performance)
+- [Compared with other tools](#compared-with-other-tools)
+- [Node.js API](#nodejs-api)
+- [Troubleshooting](#troubleshooting)
 
-This is not a simple `git diff | gitleaks` pipe. The `--diff-mode ci` is far more intelligent, providing a fast and robust way to secure your merge/pull requests. It's built on a "scan final state" philosophy that delivers accuracy and confidence.
+## Quick start
 
-Here’s how it works and why it’s better:
-
-*   **Focuses on the Merge Outcome**
-    Instead of analyzing every intermediate commit, `ci` mode identifies all files changed in the pull request and scans their **final content**. This answers the most important question: **"Will this merge introduce a secret into the target branch?"** This approach correctly passes the build if a secret is added and then removed within the same PR.
-
-*   **Comprehensive File Analysis**
-    If you modify a file that *already contains a secret*, `ci` mode will find it. By scanning the *entire content* of any changed file (not just the changed lines), it helps you clean up existing security debt and prevents you from unknowingly propagating old vulnerabilities.
-
-*   **High Performance**
-    The scan is surgical and fast. It gets a simple list of changed files from `git` and runs a targeted Gitleaks scan only on them. This is highly efficient, even for large pull requests with extensive commit histories.
-
-*   **Rich, Actionable Context**
-    Findings are automatically enriched with author, email, and commit data using `git blame`. This makes it trivial to identify the source of a leak and take immediate action, directly from the console output or the HTML report.
-
-### 🔒 3. Safe and Powerful Local Scanning
-This tool uses advanced, non-invasive strategies to scan your uncommitted work safely and effectively.
--   **For staged changes (`staged` mode):** It uses a safe **"Virtual Commit"** strategy with low-level Git commands to create a temporary, in-memory commit. This provides a **full, rich report with commit data** without ever changing your branch history or staging area.
--   **For all changes (`all` mode):** It performs a comprehensive three-part scan that covers **staged, unstaged, and new untracked files**, ensuring no secret can be missed.
-
-### 📄 4. Rich, User-Friendly Reports
-The console output and generated HTML reports are populated with the rich contextual data captured by the advanced scanning methods, making it easy to find and fix issues quickly.
-
-## Key Features
-
--   **Auto-Installation:** Automatically downloads and caches the appropriate Gitleaks binary for your OS and architecture.
--   **Version Management:** Interactive version selection and support for multiple Gitleaks versions.
--   **Husky Integration:** Automatic setup of git hooks for pre-commit secret scanning.
--   **Full History Auditing:** A dedicated `--diff-mode history` for performing a complete scan of your entire repository.
--   **Accurate CI/CD Mode:** Intelligently scans pull requests, reporting only on newly introduced secrets.
--   **Advanced Local Scans:** Uses safe, non-invasive methods to provide rich reports for staged and uncommitted work.
--   **Rich HTML Reports:** Generates a clean, comprehensive HTML report from scan results with full commit context.
--   **Professional CLI:** Correctly handles pass-through flags like `--no-banner` and `--help`.
-
-## Quick Start & Usage
-
-### One-Off Scan with NPX
-The easiest way to try it out without installation:
 ```bash
-# Scan all of your uncommitted changes (staged, unstaged, and new untracked files)
-npx gitleaks-secret-scanner --diff-mode all --html-report
+npm install --save-dev gitleaks-secret-scanner@beta
+npx gitleaks-secret-scanner --setup-husky   # scan staged changes on every commit
 ```
 
-### Project Installation (Recommended)
-For use in `npm scripts` or with tools like Husky, install it as a development dependency.
+Run a scan by hand at any time:
+
 ```bash
-npm install gitleaks-secret-scanner --save-dev
+npx gitleaks-secret-scanner                       # staged changes
+npx gitleaks-secret-scanner --diff-mode history   # the whole repository history
+npx gitleaks-secret-scanner --doctor              # check the setup
 ```
-Then, add scripts to your `package.json`:
+
+Exit codes: `0` no secrets, `1` secrets found, `2` error. A broken config is an error, never a silent pass.
+
+## Scan modes
+
+| `--diff-mode` | Scans | Use it for |
+|---|---|---|
+| `staged` (default) | lines added in staged changes | pre-commit hooks |
+| `all` | lines added in all uncommitted changes: staged, unstaged and untracked (the index is not touched) | a check before you stage |
+| `push` | commits about to be pushed (reads git's pre-push refs) | pre-push hooks |
+| `ci` | the final state of files changed between base and head | pull/merge request pipelines |
+| `history` | the whole history; `--depth <n>` limits it to the last n commits | audits, scheduled scans |
+| `files` | whole files given after `--`, also outside a git repository | editors, scripts, one-off checks |
+
+```bash
+npx gitleaks-secret-scanner --diff-mode files -- .env config/settings.json
+```
+
+**Why `ci` scans the final state:** a secret that was added and then removed inside the same pull request never reaches the target branch, so it is not reported. Use `history` mode to catch those. A missing base commit is an error with a hint (2.x silently passed).
+
+**Scan cache:** in `staged` and `all` modes, a change that was already scanned clean with the same engine, config and flags is not rescanned. The cache lives in `.git/` and stores only hashes. Findings are never cached. Turn it off with `--no-cache` or `GITLEAKS_NO_CACHE=1`.
+
+## CI/CD
+
+### GitHub Actions
+
+```yaml
+on: [pull_request, push]
+permissions:
+  contents: read
+  security-events: write   # only for the SARIF upload
+jobs:
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: criisv7/gitleaks-secret-scanner@v3.0.0-beta.1
+        with:
+          sarif: true
+      - uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with:
+          sarif_file: gitleaks-report.sarif
+```
+
+The action scans the pull request (or the pushed commits), adds `::error` annotations on the changed lines, and writes a job summary with file, line and rule, never the secret. It needs no license key on personal or organization repositories. The default shallow checkout works: a missing base commit is fetched.
+
+| Input | Default | |
+|---|---|---|
+| `mode` | `ci` | `ci`, `history`, `all`, `staged`, `push`, `files` |
+| `sarif` / `html` | `false` | `true` or a path |
+| `config` / `baseline` | | paths |
+| `gitleaks-version` | pinned | a version or `latest` |
+| `args` | | extra CLI flags, e.g. `--redact=50` |
+| `fail-on-findings` | `true` | |
+| `summary` | `true` | |
+| `working-directory` | `.` | |
+
+Outputs: `findings` (count) and `exit-code`.
+
+You can also call the CLI directly: `npx gitleaks-secret-scanner@beta --diff-mode ci`.
+
+### GitLab CI
+
+Include the component. Findings appear in the merge request security widget on GitLab tiers that show Secret Detection reports:
+
+```yaml
+include:
+  - remote: https://raw.githubusercontent.com/criisv7/gitleaks-secret-scanner/v3.0.0-beta.1/templates/gitleaks-secret-scanner.yml
+    inputs:
+      stage: test
+```
+
+Inputs: `stage`, `job-name`, `version`, `image` (needs Node 18+ and git, default `node:22`), `mode`, `args`, `allow-failure`. The job caches the engine between pipelines.
+
+Or write the job yourself:
+
+```yaml
+secret-scan:
+  image: node:22
+  script:
+    - npx --yes gitleaks-secret-scanner@beta --diff-mode ci --gitlab-report
+  artifacts:
+    when: always
+    reports:
+      secret_detection: gl-secret-detection-report.json
+```
+
+### Other CI
+
+`--diff-mode ci` reads the base and head from Bitbucket Pipelines, Azure Pipelines and Jenkins (multibranch pull requests via `CHANGE_TARGET`, or the Git plugin's `GIT_PREVIOUS_SUCCESSFUL_COMMIT` for branch builds). Anywhere else, pass them yourself:
+
+```bash
+npx gitleaks-secret-scanner --diff-mode ci --base origin/main --head HEAD
+# or: BASE_SHA=... HEAD_SHA=... npx gitleaks-secret-scanner --diff-mode ci
+```
+
+`npx gitleaks-secret-scanner --doctor` shows what was detected.
+
+## Git hooks
+
+### husky
+
+```bash
+npx gitleaks-secret-scanner --setup-husky                    # pre-commit
+npx gitleaks-secret-scanner --setup-husky --hook pre-push    # pre-push (scans the pushed commits)
+```
+
+This installs husky v9 if needed (with your package manager), adds the `prepare` script and writes the hook. In a monorepo where `package.json` is in a subfolder, the hook `cd`s into it. Running it twice does not add a second line.
+
+### Plain git hooks
+
+```bash
+npx gitleaks-secret-scanner --setup-git-hook                  # .git/hooks/pre-commit
+npx gitleaks-secret-scanner --setup-git-hook --hook pre-push
+```
+
+An existing hook is left alone unless you pass `--force`, which saves it as `.backup`. Use `--command "<cmd>"` to change what the hook runs.
+
+### pre-commit framework
+
+```yaml
+# .pre-commit-config.yaml
+repos:
+  - repo: https://github.com/criisv7/gitleaks-secret-scanner
+    rev: v3.0.0-beta.1
+    hooks:
+      - id: gitleaks-secret-scanner        # staged changes, on commit
+      - id: gitleaks-secret-scanner-push   # pushed commits: pre-commit install --hook-type pre-push
+```
+
+### GUI git clients
+
+GUI clients (GitHub Desktop, Sourcetree, VS Code's git panel, IntelliJ) often start hooks with a minimal `PATH` that does not contain `npx`. The generated hooks check for this and **fail closed**: the commit is stopped with the message `npx not found on PATH`, instead of silently skipping the scan.
+
+To fix it, make Node visible to the GUI client:
+
+- **macOS with nvm/fnm/volta:** start the client from a terminal (`open -a "GitHub Desktop"`), or add Node to the hook with `--command "PATH=\"$HOME/.volta/bin:$PATH\" npx gitleaks-secret-scanner"`.
+- **husky:** put the `PATH` export in `~/.config/husky/init.sh`, which husky v9 sources before every hook.
+- **Windows:** make sure Node's install folder is on the system `PATH`, not only in your shell profile.
+
+Skip a single commit with `GITLEAKS_SKIP=1 git commit ...` (it prints a warning), or `git commit --no-verify`.
+
+## AI coding agents
+
+Coding agents write files without going through `git commit`. The agent hook checks each file write and edit **before** it happens, and blocks it when it would add a secret. Claude Code is supported. Add this to `.claude/settings.json`:
+
 ```json
-"scripts": {
-  "scan:staged": "gitleaks-secret-scanner",
-  "scan:all": "gitleaks-secret-scanner --diff-mode all",
-  "scan:history": "gitleaks-secret-scanner --diff-mode history"
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Write|Edit|MultiEdit|NotebookEdit",
+        "hooks": [{ "type": "command", "command": "npx gitleaks-secret-scanner --agent-hook claude" }]
+      }
+    ]
+  }
 }
 ```
 
-## Command-Line Options
+A blocked edit returns exit code 2 with the file, line and rule (never the secret), so the agent can use an environment variable instead. Your `.gitleaks.toml`, `.gitleaksignore` and `gitleaks:allow` comments apply.
 
-For a comprehensive menu showing both wrapper commands and the most common Gitleaks flags, run:
-`gitleaks-secret-scanner --options`
+## VS Code
 
-For the complete, native help menu from the Gitleaks binary itself, run:
-`gitleaks-secret-scanner --help`
+The [Gitleaks Secret Scanner extension](https://github.com/criisv7/gitleaks-secret-scanner/tree/main/vscode-extension) scans files as you save them, marks secrets in the Problems panel, and has quick fixes to add a `gitleaks:allow` comment or a `.gitleaksignore` entry. It uses this package from your workspace, so the editor, hooks and CI agree.
 
----
-*Wrapper-Specific Options:*
-| Flag | Description |
-| :--- | :--- |
-| `--diff-mode <mode>` | Sets the scan scope. Modes: `staged` (default), `all`, `ci`, `history`. |
-| `--html-report [path]` | Generates a user-friendly HTML report. Defaults to `gitleaks-report.html`. |
-| `--depth <number>` | Used with `--diff-mode history` to limit the scan to the last `<number>` of commits. |
-| `--gitleaks-version <version>` | Specify a specific Gitleaks version to use (e.g., `8.27.2`). |
-| `--select-version` | Interactive version selector to choose and install a specific Gitleaks version. |
-| `--engine-version` | Display detailed information about the Gitleaks engine and installed versions. |
-| `--setup-husky` | Automatically setup Husky git hooks with Gitleaks pre-commit scanning. |
----
+## Handling findings
 
-## Version Management
+When a real secret is found, **remove it and rotate it**. Once a secret has been committed or pushed, treat it as exposed.
 
-The package automatically uses the **latest stable version** of Gitleaks by default. You can control which version to use in several ways:
+For false positives, pick one:
 
-### Default Behavior (Recommended)
-By default, the latest stable Gitleaks version is automatically downloaded and used:
+| | How | Scope |
+|---|---|---|
+| Inline | add a `gitleaks:allow` comment on the line | that line |
+| `.gitleaksignore` | add the finding's fingerprint (`--json` prints it) | that finding |
+| Config | an `[allowlist]` in `.gitleaks.toml` (`npx gitleaks-secret-scanner --init`) | paths, patterns, rules |
+| Baseline | `--create-baseline`, then `-b .gitleaks-baseline.json` | all current findings |
+
+The baseline is for adopting the scanner in an existing repository: record today's findings once, commit the file, and from then on only new secrets fail. It stores a SHA-256 digest of each secret, never the secret itself, and still matches when the line moves.
+
 ```bash
-npx gitleaks-secret-scanner
+npx gitleaks-secret-scanner --diff-mode history --create-baseline
+npx gitleaks-secret-scanner -b .gitleaks-baseline.json
 ```
 
-### Interactive Version Selection
-Select from available Gitleaks versions interactively:
+## Reports and output
+
 ```bash
-npx gitleaks-secret-scanner --select-version
+npx gitleaks-secret-scanner --report sarif --report html=reports/secrets.html
+npx gitleaks-secret-scanner -f junit -r junit.xml          # 2.x style still works
+npx gitleaks-secret-scanner --json                         # machine-readable result on stdout
+npx gitleaks-secret-scanner --format github                # ::error annotations only
 ```
 
-This will fetch the latest 20 versions from GitHub and let you choose which one to install.
+| Format | Default file | For |
+|---|---|---|
+| `sarif` | `gitleaks-report.sarif` | GitHub code scanning, IDEs |
+| `gitlab` | `gl-secret-detection-report.json` | GitLab security widget (schema 15.0.7) |
+| `junit` | `gitleaks-report.xml` | test report UIs |
+| `html` | `gitleaks-report.html` | people: filterable, dark mode, no external assets |
+| `csv` | `gitleaks-report.csv` | spreadsheets (formula injection safe) |
+| `json` | `gitleaks-report.json` | scripts (gitleaks report format) |
 
-### Specify Version Directly
-Use a specific version for a scan:
+Reports and `--json` redact secrets. Use `--redact=<percent>` to show part of each secret, or `--include-secrets` to keep them. Console output never prints secrets.
+
+`--format` controls stdout: `pretty` (default), `json`, `github` or `gitlab`. In GitHub Actions, annotations are added automatically. Turn them off with `--no-annotations`.
+
+## Configuration
+
+Settings are read in this order, first wins: command-line flags, environment variables, `.gitleaksrc` (JSON) in the repository root, then a `"gitleaks-secret-scanner"` key in `package.json`.
+
+```json
+{
+  "diffMode": "staged",
+  "version": "8.30.1",
+  "configPath": ".gitleaks.toml",
+  "baselinePath": ".gitleaks-baseline.json",
+  "reports": ["sarif", { "format": "html", "path": "reports/secrets.html" }],
+  "redactPercent": 100,
+  "warnOnly": false,
+  "format": "pretty",
+  "cache": true,
+  "additionalArgs": ["--max-target-megabytes", "5"]
+}
+```
+
+Other keys: `ignorePath`, `depth`, `base`, `head`, `includeSecrets`, `useSystemBinary`, `binaryPath`, `annotations`, and the 2.x keys `htmlReport`, `reportFormat`, `reportPath`. Unknown keys produce a warning.
+
+The gitleaks rules live in `.gitleaks.toml` (also `gitleaks.toml` or `.gitleaks/config.toml`). `npx gitleaks-secret-scanner --init` creates one that extends the default rules. Flags the wrapper does not know are passed to gitleaks, for example `--enable-rule aws-access-token` or `--max-decode-depth 3`. Flags that would change what is scanned (`--source`, `--log-opts`, `--no-git`, `--staged`, `--exit-code`) are managed by the wrapper.
+
+| Environment variable | |
+|---|---|
+| `GITLEAKS_VERSION` | engine version, or `latest` |
+| `GITLEAKS_BINARY` | use this gitleaks binary |
+| `GITLEAKS_DIFF_MODE` | default scan mode |
+| `GITLEAKS_CACHE_DIR` | engine cache (default `~/.gitleaks-cache`) |
+| `GITLEAKS_DOWNLOAD_BASE_URL` | mirror of the gitleaks GitHub releases |
+| `GITLEAKS_HTTP_TIMEOUT_MS` | network idle timeout (default 30000) |
+| `HTTPS_PROXY`, `NO_PROXY` | proxy, including `user:pass@` |
+| `GITHUB_TOKEN` | only sent to `api.github.com`, for `latest` lookups |
+| `GITLEAKS_NO_CACHE=1` | turn off the scan cache |
+| `GITLEAKS_SKIP=1` | skip the scan with a warning |
+| `GITLEAKS_CONFIG`, `GITLEAKS_CONFIG_TOML` | gitleaks' own config variables |
+| `NO_COLOR`, `FORCE_COLOR`, `DEBUG=1` | output |
+
+## The gitleaks engine
+
+Each release pins a gitleaks version (8.30.1 for 3.0.0-beta.1) and bundles its SHA-256 checksums. The engine is found in this order:
+
+1. `GITLEAKS_BINARY` or `binaryPath`, or gitleaks on `PATH` with `--use-system-binary`
+2. the `@gitleaks-secret-scanner/<platform>-<arch>` package that npm installs as an optional dependency (macOS, Linux and Windows on x64 and arm64, plus 32-bit Linux/Windows and Linux armv7)
+3. `~/.gitleaks-cache/v<version>/`, re-hashed on every use (about 20 ms)
+4. a download from the gitleaks GitHub releases, checked against the bundled checksum
+
+Other versions (`--gitleaks-version 8.24.0` or `latest`) are checked against the release's checksums file. A download that does not match is refused. CI tests run against gitleaks 8.18, 8.24 and the pinned version; from 8.19 the wrapper uses the `git`/`dir` commands.
+
 ```bash
-npx gitleaks-secret-scanner --gitleaks-version 8.27.2
+npx gitleaks-secret-scanner --version          # wrapper and engine versions, no network
+npx gitleaks-secret-scanner --install-only     # warm the cache, e.g. in a Docker build
+npx gitleaks-secret-scanner --manage-versions --keep 1
+npx gitleaks-secret-scanner dir ./build        # run any gitleaks command directly
 ```
 
-### Check Current Engine Version
-Verify which Gitleaks engine version you're using:
-```bash
-npx gitleaks-secret-scanner --engine-version
+## Network and privacy
+
+- **No telemetry.** Nothing about you, your code or your findings is sent anywhere.
+- **No install scripts.** `npm install` runs no code from this package.
+- **Network access only to get the engine:** a download from GitHub releases (or your `GITLEAKS_DOWNLOAD_BASE_URL` mirror) when no platform package or cached copy exists, and an `api.github.com` lookup when you ask for `latest`. Scans themselves never use the network, except in `ci` mode when the base commit has to be fetched from your own git remote.
+- `GITHUB_TOKEN` is only sent to `api.github.com`. Redirects from HTTPS to HTTP are refused.
+
+## Performance
+
+A 200-commit, 2,000-file repository with a typical commit staged (20 files, 1,000 added lines), on an Apple M4, gitleaks 8.30.1, median of 7 runs:
+
+| Command | Time |
+|---|---|
+| `gitleaks git --staged` (raw engine) | 411 ms |
+| `gitleaks-secret-scanner` (staged, first scan) | 598 ms |
+| `gitleaks-secret-scanner` (staged, unchanged since the last scan) | 170 ms |
+| `gitleaks git` (raw engine, full history) | 2.1 s |
+| `gitleaks-secret-scanner --diff-mode history` | 2.2 s |
+
+The wrapper adds about 0.2 s to a commit: starting Node, building the scan from git plumbing and re-hashing the engine. Reproduce it with `node scripts/bench.js` from a clone.
+
+## Compared with other tools
+
+| | gitleaks-secret-scanner | [gitleaks-action](https://github.com/gitleaks/gitleaks-action) | [secretlint](https://github.com/secretlint/secretlint) | [TruffleHog](https://github.com/trufflesecurity/trufflehog) | [ggshield](https://github.com/GitGuardian/ggshield) |
+|---|---|---|---|---|---|
+| Detection | gitleaks rules | gitleaks rules | secretlint rules | detectors that can check a secret is live | GitGuardian API |
+| Install | npm, no install scripts | GitHub Action | npm | binary, Docker, brew | pip, brew |
+| Account or key needed | no | license key for organizations (v2) | no | no | GitGuardian API key |
+| Code leaves your machine | no | no (license check only) | no | only to verify secrets | yes, sent to the API |
+| Commit and push hooks | husky, git, pre-commit | no | via lint-staged | git, pre-commit | git, pre-commit |
+| PR scans in GitLab, Bitbucket, Azure, Jenkins | yes, auto-detected | GitHub only | files only | yes | yes |
+
+Pick TruffleHog when you need to know which secrets are live, and ggshield if you already use GitGuardian. This package is for teams who want gitleaks' rules everywhere, from a laptop to any CI, without an account.
+
+## Node.js API
+
+```js
+const { scan } = require("gitleaks-secret-scanner");
+
+const result = await scan({ mode: "ci", base: "origin/main", reports: [{ format: "sarif" }] });
+console.log(result.findings.length, result.suppressed, result.engine.version);
 ```
 
-This shows:
-- Current engine version
-- Binary location
-- Cache directory
-- All installed versions
-
-### Manage Cached Versions
-Multiple Gitleaks versions are cached for fast switching between projects. To view and clean up old versions:
-```bash
-npx gitleaks-secret-scanner --manage-versions
-```
-
-This allows you to:
-- View all cached versions and their sizes
-- Clean up old versions (keeps latest 3 by default)
-- Free up disk space
-
-**Delete all cached versions:**
-```bash
-npx gitleaks-secret-scanner --clean-all
-```
-
-Or manually:
-```bash
-rm -rf ~/.gitleaks-cache
-```
-
-**Why multiple versions?**
-- Different projects may require different Gitleaks versions
-- Faster to switch between versions (no re-download)
-- Versions are stored in `~/.gitleaks-cache/`
-
-### Uninstalling
-
-**Local installation (project):**
-```bash
-npm uninstall gitleaks-secret-scanner
-```
-
-**Global installation:**
-```bash
-npm uninstall -g gitleaks-secret-scanner
-```
-
-⚠️ **Note:** Due to npm lifecycle hook limitations, you need to manually delete cached binaries:
-```bash
-# Remove all cached versions
-rm -rf ~/.gitleaks-cache
-
-# Or selectively manage versions (requires package to be installed)
-npx gitleaks-secret-scanner --manage-versions
-```
-
-## Husky Integration
-
-Automatically setup git hooks to run Gitleaks on every commit.
-
-### Automatic Setup During Installation
-When you install the package in a git repository, you'll be prompted:
-```bash
-npm install gitleaks-secret-scanner --save-dev
-```
-
-The installer will ask if you want to setup git hooks automatically. If you choose "Yes", it will:
-1. Install Husky (if not already installed)
-2. Initialize Husky in your repository
-3. Create or update the `.husky/pre-commit` hook
-4. Configure it to run Gitleaks secret scanning before each commit
-
-### Manual Setup
-You can also setup Husky manually at any time:
-```bash
-npx gitleaks-secret-scanner --setup-husky
-```
-
-**Note:** If a pre-commit hook already exists, the Gitleaks command will be **appended** to it, preserving your existing hooks
-
-### Custom Command
-You can specify a custom command for the pre-commit hook:
-```bash
-npx gitleaks-secret-scanner --setup-husky --command "npx gitleaks-secret-scanner --diff-mode all --html-report"
-```
-
-### Manual Husky Setup
-If you prefer to setup Husky manually, add this to your `.husky/pre-commit` file:
-```bash
-#!/usr/bin/env sh
-. "$(dirname -- "$0")/_/husky.sh"
-
-# Gitleaks secret scanning
-npx gitleaks-secret-scanner
-```
-
----
-
-## CI/CD Integration Guide
-
-The following examples show how to configure your CI pipeline for different use cases.
-
-### GitHub Actions Example
-
-This workflow runs a fast, targeted scan on every pull request.
-
-```yaml
-# .github/workflows/secret-detection.yml
-name: 'Secret Detection Scan'
-on:
-  pull_request:
-    branches: [ main ]
-
-jobs:
-  gitleaks-scan:
-    runs-on: ubuntu-latest
-    steps:
-      - name: 'Check out repository'
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: 'Run Gitleaks Secret Scanner for Pull Request'
-        run: npx gitleaks-secret-scanner@latest --diff-mode ci --html-report scan-report-mr.html
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-      
-      - name: 'Upload HTML Report Artifact'
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: gitleaks-scan-report
-          path: scan-report-mr.html
-```
-
-### GitLab CI Example
-
-This example demonstrates how to set up two separate jobs: one for merge requests and one for a scheduled weekly audit of recent history.
-
-```yaml
-# .gitlab-ci.yml
-stages:
-  - security
-
-secret-scan-mr:
-  stage: security
-  image: node:lts-bullseye
-  variables:
-      BASE_SHA: ${CI_MERGE_REQUEST_DIFF_BASE_SHA}
-      HEAD_SHA: ${CI_COMMIT_SHA}
-      
-  script:
-    - npm install -g gitleaks-secret-scanner
-    - gitleaks-secret-scanner --diff-mode ci --html-report scan-report-mr.html
-  artifacts:
-    when: always
-    paths: [scan-report-mr.html]
-    expire_in: 1 week
-  rules:
-    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
-
-secret-scan-weekly:
-  stage: security
-  image: node:lts-bullseye
-  script:
-    - npm install -g gitleaks-secret-scanner
-    - gitleaks-secret-scanner --diff-mode history --html-report scan-report-weekly.html
-  artifacts:
-    when: always
-    paths: [scan-report-weekly.html]
-    expire_in: 1 week
-  rules:
-    - if: '$CI_PIPELINE_SOURCE == "schedule"'
-```
+`scan()` returns findings with secrets intact; reports are redacted unless `includeSecrets` is set. Also exported: `writeReports`, `writeBaseline`, `redactFindings`, `resolveEngine`, `detectCi`. TypeScript types are included. Requiring the package has no side effects.
 
 ## Troubleshooting
 
-The package includes comprehensive error handling with helpful guidance when things go wrong. Here are common scenarios:
+- **Start with `npx gitleaks-secret-scanner --doctor`.** It checks Node, git, the engine and its checksum, the cache, your config (by running gitleaks on it), hooks, CI detection and proxy settings.
+- **"No base commit" in CI:** pass `--base`, or check out with more history (`fetch-depth: 0`).
+- **Behind a proxy or offline:** set `HTTPS_PROXY`, use a mirror with `GITLEAKS_DOWNLOAD_BASE_URL`, or point `GITLEAKS_BINARY` at a gitleaks you installed.
+- **Hook does nothing in a GUI client:** see [GUI git clients](#gui-git-clients).
+- **A stack trace for a bug report:** `DEBUG=1 npx gitleaks-secret-scanner`.
 
-### Network Issues
-If you encounter network errors when fetching versions or downloading binaries:
-```bash
-# The package will automatically provide fallback instructions
-# You can specify a version directly instead:
-npx gitleaks-secret-scanner --gitleaks-version 8.30.0
-```
+## Credits
 
-### Husky Setup Failures
-If automatic Husky setup fails, manual instructions will be provided. You can also set up manually:
-```bash
-npm install husky --save-dev
-npx husky init
-```
+The scanning is done by [Gitleaks](https://github.com/gitleaks/gitleaks) by Zachary Rice (MIT). `npx gitleaks-secret-scanner --about` shows the details.
 
-Then create `.husky/pre-commit`:
-```bash
-#!/usr/bin/env sh
-. "$(dirname -- "$0")/_/husky.sh"
+If this saves you from a leaked key, consider [sponsoring the project](https://github.com/sponsors/criisv7).
 
-# Gitleaks secret scanning
-npx gitleaks-secret-scanner
-```
+## License
 
-## Known Issues
-
-*   **CLI Argument Parsing:** The current argument parser is intentionally permissive to allow all native Gitleaks flags to be passed through. As a result, it does not throw an error for unknown or misspelled flags (e.g., `gitleaks-secret-scanner --verrbose`). This behavior is scheduled to be improved in a future release with a more intelligent "typo-check" mechanism.
-
-## License and Attribution
-
-This package is licensed under the MIT License. It is a wrapper around the **Gitleaks** engine, which is developed by Zachary Rice and is also licensed under the MIT License.
+MIT
