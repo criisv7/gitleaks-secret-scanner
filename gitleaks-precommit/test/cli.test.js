@@ -200,7 +200,8 @@ describe("git hooks, for real", () => {
     const hookFile = path.join(repo, ".git", "hooks", "pre-commit");
     if (process.platform !== "win32") assert.ok(fs.statSync(hookFile).mode & 0o111, "hook is executable");
     assert.equal(cli(["--setup-git-hook", "--command", NODE_CMD], { cwd: repo }).status, 0, "idempotent");
-    assert.equal(fs.readFileSync(hookFile, "utf8").match(/gitleaks-secret-scanner/g).length, 1);
+    // Count the marker line: the command itself may contain the package name (e.g. in the checkout path).
+    assert.equal(fs.readFileSync(hookFile, "utf8").split(/\r?\n/).filter((l) => l.trim() === C.HOOK_MARKER).length, 1);
 
     h.write(repo, "leak.txt", `k=${KEYS.a}\n`);
     h.git(repo, ["add", "leak.txt"]);

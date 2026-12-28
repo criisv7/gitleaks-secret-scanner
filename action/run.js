@@ -73,14 +73,14 @@ const summary = (findings, code) => {
   return `### 🔐 Secret scan\n\n❌ ${findings.length} secret(s) found. Remove and rotate them, or add a \`gitleaks:allow\` comment for false positives.\n\n| File | Line | Rule |\n|---|---|---|\n${rows.join("\n")}\n${more}`;
 };
 
-const main = (env = process.env, { stdio = "inherit" } = {}) => {
+const main = (env = process.env, { stdio = "inherit", stderr = process.stderr } = {}) => {
   const tmp = fs.mkdtempSync(path.join(env.RUNNER_TEMP || os.tmpdir(), "gss-action-"));
   const jsonReport = path.join(tmp, "report.json");
   let args;
   try {
     args = buildArgs(env, jsonReport);
   } catch (e) {
-    process.stderr.write(`::error::${e.message}\n`);
+    stderr.write(`::error::${e.message}\n`);
     return 2;
   }
   const workdir = input(env, "working-directory", ".");

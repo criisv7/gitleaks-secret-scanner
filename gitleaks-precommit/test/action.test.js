@@ -35,9 +35,10 @@ const runIn = (repo, inputs) => {
   delete env.GITLEAKS_VERSION;
   if (h.ENGINE) env.GITLEAKS_VERSION = h.ENGINE;
   for (const k of Object.keys(env)) if (/^(GITHUB_(?!OUTPUT|STEP_SUMMARY)|GITLAB_|CI_)/.test(k)) delete env[k];
-  const code = action.main(env, { stdio: "pipe" });
+  const errors = [];
+  const code = action.main(env, { stdio: "pipe", stderr: { write: (m) => errors.push(m) } });
   const read = (f) => (fs.existsSync(f) ? fs.readFileSync(f, "utf8") : "");
-  return { code, outputs: read(out), summary: read(sum) };
+  return { code, outputs: read(out), summary: read(sum), errors: errors.join("") };
 };
 
 test("findings: exit 1, outputs and a summary without the secret; fail-on-findings=false passes", () => {
@@ -66,5 +67,7 @@ test("clean: exit 0; errors: exit 2 with a failure summary", () => {
   const bad = runIn(repo, { INPUT_MODE: "ci" }); // no CI variables and no --base: a missing base is an error
   assert.equal(bad.code, 2);
   assert.match(bad.summary, /scan failed/);
-  assert.equal(runIn(repo, { INPUT_MODE: "nope" }).code, 2);
+  const nope = runIn(repo, { INPUT_MODE: "nope" });
+  assert.equal(nope.code, 2);
+  assert.match(nope.errors, /^::error::Unknown mode "nope"/);
 });

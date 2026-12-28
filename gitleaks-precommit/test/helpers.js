@@ -31,9 +31,15 @@ const cleanup = () => {
 };
 
 // Isolated git environment: no global/system config leaks into tests.
+// An empty global config, so the developer's or runner's git settings do not leak into tests.
+// (Git for Windows rejects the null device, \\.\nul, as a config path.)
+const EMPTY_GITCONFIG = path.join(os.tmpdir(), `gss-test-gitconfig-${process.pid}`);
+fs.writeFileSync(EMPTY_GITCONFIG, "");
+process.on("exit", () => fs.rmSync(EMPTY_GITCONFIG, { force: true }));
+
 const gitEnv = (extra = {}) => ({
   ...process.env,
-  GIT_CONFIG_GLOBAL: os.devNull,
+  GIT_CONFIG_GLOBAL: EMPTY_GITCONFIG,
   GIT_CONFIG_NOSYSTEM: "1",
   GIT_TERMINAL_PROMPT: "0",
   ...extra,
