@@ -13,7 +13,9 @@
     "test": "node --test --test-concurrency=4 test/unit.test.js test/integration.test.js test/cli.test.js test/action.test.js test/install.test.js",
     "test:unit": "node --test test/unit.test.js",
     "lint": "node --check bin/cli.js && node -e \"require('./lib/index.js')\"",
-    "test:offline": "node --test test/unit.test.js test/integration.test.js test/cli.test.js test/action.test.js"
+    "test:offline": "node --test test/unit.test.js test/integration.test.js test/cli.test.js test/action.test.js",
+    "test:ci": "node --test --test-concurrency=4 --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./test/github-reporter.mjs --test-reporter-destination=stdout test/unit.test.js test/integration.test.js test/cli.test.js test/action.test.js test/install.test.js",
+    "test:offline:ci": "node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./test/github-reporter.mjs --test-reporter-destination=stdout test/unit.test.js test/integration.test.js test/cli.test.js test/action.test.js"
   },
   "dependencies": {},
   "peerDependencies": {
