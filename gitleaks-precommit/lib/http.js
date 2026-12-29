@@ -113,7 +113,16 @@ const requestOnce = (url, headers, timeoutMs) =>
         dog.stop();
         // No "data" listener here: it would switch the stream to flowing mode and drop
         // chunks before the consumer attaches. Consumers call res.watchdog.touch().
-        res.on("close", () => res.watchdog.stop());
+        // Once the body is done, stop the watchdog and close this request's sockets (proxy tunnels
+        // included): on Node 22 a tunnelled response can end without "close", leaving a timer that
+        // fires later and sockets that keep the process alive.
+        const done = () => {
+          res.watchdog.stop();
+          handles.forEach((h) => h.destroy && !h.destroyed && h.destroy());
+        };
+        res.once("end", done);
+        res.once("close", done);
+        res.once("error", done);
         resolve(res);
       });
       req.on("error", fail);
@@ -169,9 +178,13 @@ const followRedirects = async (rawUrl, { headers = {}, timeoutMs = defaultTimeou
 const getText = async (url, opts) => {
   const res = await followRedirects(url, opts);
   const chunks = [];
-  for await (const chunk of res) {
-    res.watchdog.touch();
-    chunks.push(chunk);
+  try {
+    for await (const chunk of res) {
+      res.watchdog.touch();
+      chunks.push(chunk);
+    }
+  } finally {
+    res.watchdog.stop();
   }
   return Buffer.concat(chunks).toString("utf8");
 };
@@ -186,7 +199,11 @@ const download = async (url, dest, opts) => {
       cb(null, chunk);
     },
   });
-  await pipeline(res, touch, fs.createWriteStream(dest));
+  try {
+    await pipeline(res, touch, fs.createWriteStream(dest));
+  } finally {
+    res.watchdog.stop();
+  }
 };
 
 module.exports = { getText, getJson, download, envProxyFor, _watchdog: watchdog };

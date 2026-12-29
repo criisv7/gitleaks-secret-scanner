@@ -286,8 +286,10 @@ describe("proxy and platforms", () => {
           assert.equal(engine.source, "download");
           assert.ok(proxy.tunnels.some((t) => t.target === "github.com:443"));
           assert.equal(proxy.tunnels[0].auth, `Basic ${Buffer.from("user:p@ss").toString("base64")}`);
+          // Regression: a finished download must leave no idle watchdog armed (it fired later on Node 22).
+          await new Promise((r) => setTimeout(r, 6000));
         },
-        { HTTPS_PROXY: proxy.url, https_proxy: undefined, NO_PROXY: undefined, no_proxy: undefined },
+        { HTTPS_PROXY: proxy.url, https_proxy: undefined, NO_PROXY: undefined, no_proxy: undefined, GITLEAKS_HTTP_TIMEOUT_MS: "5000" },
       );
     } finally {
       proxy.server.close();

@@ -121,12 +121,14 @@ describe("ci mode", () => {
   test("scans EVERY changed file (2.x only scanned the last one), odd file names included", async () => {
     const { repo, base } = prRepo();
     h.write(repo, "one.txt", `k=${KEYS.a}\n`);
-    h.write(repo, 'dir with space/two "quoted".txt', `k=${KEYS.b}\n`);
+    // Windows forbids " in file names; keep the quotes everywhere else.
+    const odd = process.platform === "win32" ? "dir with space/two 'quoted'.txt" : 'dir with space/two "quoted".txt';
+    h.write(repo, odd, `k=${KEYS.b}\n`);
     h.write(repo, "ünïcødé.txt", `k=${KEYS.c}\n`);
     h.write(repo, "clean.txt", "nothing\n");
     const head = h.commitAll(repo, "feature");
     const r = await run({ cwd: repo, mode: "ci", base, head });
-    assert.deepEqual(files(r), ['dir with space/two "quoted".txt', "one.txt", "ünïcødé.txt"]);
+    assert.deepEqual(files(r), [odd, "one.txt", "ünïcødé.txt"]);
     assert.equal(r.range.files, 4);
     for (const f of r.findings) {
       assert.equal(f.Commit, head, "blame enrichment");
