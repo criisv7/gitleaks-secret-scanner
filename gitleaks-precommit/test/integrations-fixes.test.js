@@ -96,7 +96,7 @@ test("job summary: file names cannot close the code span or inject Markdown/HTML
 });
 
 test("pre-commit hook scans the files pre-commit passes (so --all-files and --files scan), staged mode otherwise", () => {
-  const yaml = fs.readFileSync(path.join(__dirname, "..", "..", ".pre-commit-hooks.yaml"), "utf8");
+  const yaml = fs.readFileSync(path.join(__dirname, "..", "..", ".pre-commit-hooks.yaml"), "utf8").replace(/\r\n/g, "\n"); // CRLF checkouts on Windows
   const hook = yaml.split(/^- id: /m).find((b) => b.startsWith("gitleaks-secret-scanner\n"));
   assert.match(hook, /^\s+entry: gitleaks-secret-scanner --$/m);
   assert.match(hook, /^\s+pass_filenames: true$/m);

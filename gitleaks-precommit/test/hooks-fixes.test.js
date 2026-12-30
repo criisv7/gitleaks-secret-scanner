@@ -196,7 +196,8 @@ describe("hook setup", () => {
     assert.equal(r.status, 0, r.out);
     assert.ok(fs.existsSync(path.join(repo, ".gitleaks.toml")));
     assert.ok(!fs.existsSync(path.join(sub, ".gitleaks.toml")));
-    assert.ok(r.stdout.includes(path.join(repo, ".gitleaks.toml")), r.stdout);
+    const shown = (/Created (.+\.gitleaks\.toml)/.exec(r.stdout) || [])[1];
+    assert.equal(shown && fs.realpathSync.native(shown), fs.realpathSync.native(path.join(repo, ".gitleaks.toml")), r.stdout); // Windows short vs long names
     assert.match(cli(["--doctor"], { cwd: sub }).stdout, /Config file is valid/);
   });
 });

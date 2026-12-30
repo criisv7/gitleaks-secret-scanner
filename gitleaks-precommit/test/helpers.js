@@ -27,7 +27,11 @@ const tmp = (prefix = "t") => {
 };
 
 const cleanup = () => {
-  while (tmpDirs.length) fs.rmSync(tmpDirs.pop(), { recursive: true, force: true });
+  while (tmpDirs.length) {
+    try {
+      fs.rmSync(tmpDirs.pop(), { recursive: true, force: true, maxRetries: 5 });
+    } catch {} // Windows: a just-exited gitleaks.exe can hold its folder briefly
+  }
 };
 
 // Isolated git environment: no global/system config leaks into tests.
