@@ -74,9 +74,10 @@ const runEngine = ({ binaryPath, version, target, cwd, configPath, passThrough =
       try {
         const log = stderr.replace(ANSI_RE, "").trim();
         if (signal) return reject(new Error(`gitleaks was killed by ${signal}.\n${log}`));
-        if (code !== 0) return reject(new EngineError(`gitleaks exited with code ${code}.\n${log}`, ENGINE_HINT));
+        // Checked first: older engines exit 1 on git errors, newer ones exit 0 after a "partial scan".
         const gitFailure = target.type === "git" && GIT_FAILURE_RE.exec(log);
         if (gitFailure) return reject(new UserError(`git failed while gitleaks read the history, so the scan is incomplete: ${gitFailure[0]}\n${log}`, GIT_HINT));
+        if (code !== 0) return reject(new EngineError(`gitleaks exited with code ${code}.\n${log}`, ENGINE_HINT));
         if (!fs.existsSync(reportPath)) return reject(new Error(`gitleaks did not write a report.\n${log}`));
         const raw = fs.readFileSync(reportPath, "utf8").trim();
         resolve(raw ? JSON.parse(raw) : []);
