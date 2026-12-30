@@ -367,12 +367,12 @@ const checkVersion = (v, source) => {
   throw new UserError(`Invalid gitleaks version "${v}" from ${source}.`, 'Use a version like 8.30.1, or "latest".');
 };
 
-const rcReports = (rc) => {
+const rcReports = (rc, abs = (p) => p) => {
   const out = [];
   for (const r of [].concat(rc.reports || [])) out.push(typeof r === "string" ? parseReportSpec(r) : parseReportSpec(`${r.format}${r.path ? `=${r.path}` : ""}`));
   if (rc.htmlReport) out.push({ format: "html", path: rc.htmlReport === true ? undefined : rc.htmlReport });
   if (rc.reportFormat) out.push({ ...parseReportSpec(rc.reportFormat), path: rc.reportPath || undefined });
-  return out;
+  return out.map((r) => (r.path ? { ...r, path: abs(r.path) } : r));
 };
 
 /**
@@ -385,6 +385,9 @@ const loadConfig = (argv, root = process.cwd(), env = process.env) => {
   const lenient = ["help", "about"].includes(cli.commands[0]); // help must work even with a broken config
   const rc = rcFrom(root, warnings, lenient);
   const pick = (k) => (cli[k] !== undefined ? cli[k] : rc[k]);
+  // CLI paths are relative to cwd; config-file paths are relative to the folder holding the config.
+  const abs = (p) => (typeof p === "string" && p && !path.isAbsolute(p) ? path.resolve(root, p) : p);
+  const pickPath = (k) => (cli[k] !== undefined ? cli[k] : abs(rc[k]));
   const config = {
     commands: cli.commands,
     engineArgs: cli.engineArgs,
@@ -402,11 +405,11 @@ const loadConfig = (argv, root = process.cwd(), env = process.env) => {
     base: pick("base"),
     head: pick("head"),
     depth: pick("depth"),
-    configPath: pick("configPath"),
-    ignorePath: pick("ignorePath"),
-    baselinePath: pick("baselinePath"),
+    configPath: pickPath("configPath"),
+    ignorePath: pickPath("ignorePath"),
+    baselinePath: pickPath("baselinePath"),
     createBaseline: cli.createBaseline,
-    reports: cli.reports.length ? cli.reports : rcReports(rc),
+    reports: cli.reports.length ? cli.reports : rcReports(rc, abs),
     includeSecrets: Boolean(pick("includeSecrets")),
     redactPercent: pick("redactPercent") === undefined ? 100 : pick("redactPercent"),
     warnOnly: Boolean(pick("warnOnly")),

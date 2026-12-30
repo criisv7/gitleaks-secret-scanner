@@ -152,6 +152,8 @@ const blobLines = (rev, file, cwd) => {
 
 const hasPath = (rev, file, cwd) => tryGit(["cat-file", "-e", `${rev}:${file}`], { cwd }) !== null;
 
+const isMerge = (rev, cwd) => (tryGit(["rev-list", "--parents", "-n", "1", rev], { cwd }) || "").trim().split(/\s+/).length > 2;
+
 // git 2.36+ can diff a merge against its automatic merge result: only what the merge itself added.
 const mergeDiffOpt = (cwd) => {
   const m = /(\d+)\.(\d+)/.exec(tryGit(["--version"], { cwd }) || "");
@@ -199,6 +201,7 @@ module.exports = {
   blobLines,
   hasPath,
   mergeDiffOpt,
+  isMerge,
   blame,
   upstreamOf,
   commitCount,

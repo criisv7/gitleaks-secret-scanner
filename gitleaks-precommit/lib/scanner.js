@@ -27,13 +27,8 @@ const lineReader = (root) => {
   };
 };
 
-// CLI paths are relative to cwd; .gitleaksrc paths (read at the repo root) fall back to the root.
-const userPath = (p, root, cwd) => {
-  if (!p || path.isAbsolute(p)) return p;
-  const here = path.resolve(cwd || process.cwd(), p);
-  const atRoot = path.resolve(root, p);
-  return fs.existsSync(here) || !fs.existsSync(atRoot) ? here : atRoot;
-};
+// Relative paths are relative to cwd (config files already resolve theirs against their own folder).
+const userPath = (p, root, cwd) => (!p || path.isAbsolute(p) ? p : path.resolve(cwd || process.cwd(), p));
 
 const findConfig = (root, explicit, cwd) => {
   if (explicit) {
@@ -296,10 +291,19 @@ const withMerges = (ctx, logOpts) => {
   return ctx.mergeOpt ? `${logOpts} ${ctx.mergeOpt}` : logOpts;
 };
 
+// A conflict resolution that keeps a side-branch secret shows it again in the merge's remerge diff: report it once.
+const dropMergeRepeats = (ctx, raw) => {
+  const key = (f) => `${f.File}\u0000${f.RuleID}\u0000${f.Secret}`;
+  const merge = new Map();
+  const isMerge = (c) => (merge.has(c) ? merge.get(c) : merge.set(c, G.isMerge(c, ctx.root)).get(c));
+  const plain = new Set(raw.filter((f) => f.Commit && !isMerge(f.Commit)).map(key));
+  return raw.filter((f) => !(f.Commit && isMerge(f.Commit) && plain.has(key(f))));
+};
+
 // remerge diffs of conflicted files carry a header that makes gitleaks report "b/<path>".
 const normalizeCommits = (ctx, raw) =>
   F.normalize(
-    raw.map((f) => (/^b\//.test(f.File || "") && f.Commit && !G.hasPath(f.Commit, f.File, ctx.root) && G.hasPath(f.Commit, f.File.slice(2), ctx.root) ? { ...f, File: f.File.slice(2) } : f)),
+    dropMergeRepeats(ctx, raw.map((f) => (/^b\//.test(f.File || "") && f.Commit && !G.hasPath(f.Commit, f.File, ctx.root) && G.hasPath(f.Commit, f.File.slice(2), ctx.root) ? { ...f, File: f.File.slice(2) } : f))),
     { pathPrefix: ctx.root, lineOf: ctx.lineOf },
   );
 

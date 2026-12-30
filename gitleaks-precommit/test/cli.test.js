@@ -179,13 +179,13 @@ describe("agent hook (Claude Code PreToolUse)", () => {
     assert.equal(hook({ tool_name: "MultiEdit", cwd: repo, tool_input: { file_path: "a.js", edits: [{ new_string: "ok" }, { new_string: `k=${KEYS.b}` }] } }, repo).status, 2);
   });
 
-  test("respects gitleaks:allow and .gitleaksignore path allowlists; bad input is a non-blocking error", () => {
+  test("respects gitleaks:allow and .gitleaksignore path allowlists; unreadable input blocks", () => {
     const repo = h.mkRepo();
     assert.equal(hook({ tool_name: "Write", cwd: repo, tool_input: { file_path: "docs/x.md", content: `k=${KEYS.a} gitleaks:allow` } }, repo).status, 0);
     h.write(repo, ".gitleaks.toml", "[extend]\nuseDefault = true\n[allowlist]\npaths = ['''^fixtures/''']\n");
     assert.equal(hook({ tool_name: "Write", cwd: repo, tool_input: { file_path: path.join(repo, "fixtures/k.txt"), content: `k=${KEYS.a}` } }, repo).status, 0);
     const bad = cli(["--agent-hook", "claude"], { cwd: repo, input: "not json" });
-    assert.equal(bad.status, 1);
+    assert.equal(bad.status, 2);
     assert.match(bad.stderr, /could not parse hook input/);
   });
 });

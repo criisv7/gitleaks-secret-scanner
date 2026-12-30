@@ -18,7 +18,6 @@ const EXIT_BLOCK = 2;
 
 const SKIP_HINT = "Fix it (npx gitleaks-secret-scanner --doctor shows what is wrong), or set GITLEAKS_SKIP=1 in the agent's environment to skip the scan.";
 // Unparsable stdin that still looks like a write event is blocked, not waved through.
-const WRITE_PAYLOAD_RE = /"(tool_input|content|new_string|new_source|edits)"/;
 
 // Applies Edit/MultiEdit edits to the current file text; null when an edit does not apply (the tool would fail too).
 const applyEdits = (text, edits) => {
@@ -142,8 +141,7 @@ const runAgentHook = async (stdinText, scanOptions = {}) => {
   try {
     event = JSON.parse(stdinText || "{}");
   } catch (err) {
-    const writes = WRITE_PAYLOAD_RE.test(stdinText);
-    return { code: writes ? EXIT_BLOCK : EXIT_HOOK_ERROR, stderr: `gitleaks-secret-scanner: could not parse hook input as JSON (${err.message}).${writes ? ` The edit was blocked. ${SKIP_HINT}` : ""}` };
+    return { code: EXIT_BLOCK, stderr: `gitleaks-secret-scanner: could not parse hook input as JSON (${err.message}). The edit was blocked. ${SKIP_HINT}` };
   }
   try {
     const cwd = (event && event.cwd) || scanOptions.cwd || process.cwd();

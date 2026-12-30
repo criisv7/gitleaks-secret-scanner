@@ -154,6 +154,24 @@ describe("merge commits", () => {
     assert.deepEqual(brief(push), want);
     assert.deepEqual(brief(await run({ cwd: repo, mode: "history" })), want);
   });
+
+  test("a conflict resolution that keeps a side-branch secret reports it once, on the side commit", async () => {
+    const repo = h.mkRepo();
+    h.write(repo, "c.txt", "base\n");
+    h.commitAll(repo, "root");
+    h.git(repo, ["checkout", "-q", "-b", "f"]);
+    h.write(repo, "c.txt", `aws=${KEYS.a}\n`);
+    const side = h.commitAll(repo, "side");
+    h.git(repo, ["checkout", "-q", "main"]);
+    h.write(repo, "c.txt", "from main\n");
+    h.commitAll(repo, "main");
+    try {
+      h.git(repo, ["merge", "-q", "--no-commit", "f"]);
+    } catch {} // conflict in c.txt
+    h.write(repo, "c.txt", `aws=${KEYS.a}\n`);
+    h.commitAll(repo, "merge");
+    assert.deepEqual(brief(await run({ cwd: repo, mode: "history" })), [`c.txt:1:5:${side.slice(0, 7)}`]);
+  });
 });
 
 describe(".gitleaksrc paths", () => {
@@ -172,6 +190,20 @@ describe(".gitleaksrc paths", () => {
     h.write(repo, ".gitleaksrc", JSON.stringify({ configPath: "custom.toml", ignorePath: "ign.txt" }));
     const ignored = h.cli(["-q", "--no-cache"], { cwd: sub });
     assert.equal(ignored.status, 0, ignored.out);
+  });
+
+  test("a same-named file in the current folder never shadows the .gitleaksrc path", async () => {
+    const repo = h.mkRepo();
+    h.write(repo, "ign.txt", "sub/a.txt:aws-access-token:1\n");
+    h.write(repo, "sub/ign.txt", "\n");
+    h.write(repo, ".gitleaksrc", JSON.stringify({ ignorePath: "ign.txt" }));
+    h.commitAll(repo, "init");
+    h.write(repo, "sub/a.txt", `aws=${KEYS.a}\n`);
+    h.git(repo, ["add", "-A"]);
+    const r = h.cli(["-q", "--no-cache"], { cwd: path.join(repo, "sub") });
+    assert.equal(r.status, 0, r.out);
+    const viaCli = h.cli(["-q", "--no-cache", "-i", "ign.txt"], { cwd: path.join(repo, "sub") });
+    assert.equal(viaCli.status, 1, viaCli.out); // a CLI path is relative to cwd
   });
 
   test("API paths resolve against options.cwd", async () => {

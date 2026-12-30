@@ -56,7 +56,7 @@ These fixes were planned as a 2.1.2 hotfix; they ship in 3.0.0-beta.1 instead, s
 - `HTTPS_PROXY=host:port` is read as `http://host:port`; an invalid proxy value is an error naming the variable.
 - Merge commits are scanned in `push` and `history` modes (git 2.36+, `--diff-merges=remerge`).
 - In `files` mode, outside-repo files that share a name are all scanned and shown by full path, and naming only missing files is an error (exit 2).
-- Relative `configPath`, `ignorePath` and `baselinePath` from a root `.gitleaksrc` work from sub-folders.
+- Relative paths in `.gitleaksrc` / `package.json` (`configPath`, `ignorePath`, `baselinePath`, report paths) resolve against the folder holding that file, so they work from sub-folders; CLI paths stay relative to the current folder.
 
 ### Security
 - **A repository can no longer choose the executable.** `binaryPath` in `.gitleaksrc` / `package.json` is ignored with a warning (use `GITLEAKS_BINARY`), and a crafted `version` such as `8.30.1/../../x` can no longer point outside the cache to a binary committed in the repo.
