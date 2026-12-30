@@ -22,7 +22,7 @@ How it works under the hood, with diagrams: [docs/HOW-IT-WORKS.md](https://githu
 - [Quick start](#quick-start)
 - [Scan modes](#scan-modes)
 - [CI/CD](#cicd): [GitHub Actions](#github-actions), [GitLab CI](#gitlab-ci), [other CI](#other-ci)
-- [Git hooks](#git-hooks): [husky](#husky), [plain git hooks](#plain-git-hooks), [pre-commit framework](#pre-commit-framework), [GUI git clients](#gui-git-clients)
+- [Git hooks](#git-hooks): [husky](#husky), [plain git hooks](#plain-git-hooks), [pre-commit framework](#pre-commit-framework), [GUI git clients](#gui-git-clients), [removing the hooks](#removing-the-hooks)
 - [AI coding agents](#ai-coding-agents)
 - [VS Code](#vs-code)
 - [Handling findings](#handling-findings)
@@ -96,6 +96,8 @@ jobs:
 
 The action scans the pull request (or the pushed commits, final state, see [Why `ci` scans the final state](#scan-modes)), adds `::error` annotations on the changed lines, and writes a job summary with file, line and rule, never the secret. It needs no license key on personal or organization repositories. The default shallow checkout works: a missing base commit is fetched.
 
+A push that has no previous commit (a new branch) is compared with the default branch. The first push of the default branch itself, and `schedule` or `workflow_dispatch` runs (they have no previous commit), have nothing to compare with: the scan stops with exit code 2 instead of passing. Use `mode: history` for those, or set `BASE_SHA`. Merge queue runs (`merge_group`) are compared with the queue's base commit (`merge_group.base_sha`), so a queue on a release branch scans only the queued changes.
+
 | Input | Default | |
 |---|---|---|
 | `mode` | `ci` | `ci`, `history`, `all`, `staged`, `push`, `files` |
@@ -139,6 +141,8 @@ include:
 
 Inputs: `stage`, `job-name`, `version`, `image` (needs Node 18+ and git, default `node:22`), `mode`, `args`, `allow-failure`. The job installs the scanner, and keeps the engine and npm caches, in a per-job folder outside the checkout (no GitLab `cache:`), so files committed in a merge request (a planted cache, an `.npmrc`) cannot choose the code that runs. The pinned engine comes from the platform package, so it is not downloaded. Findings fail the job unless `allow-failure` is `true`, even if the repository sets `"warnOnly": true`. Reports listed in the repository's `.gitleaksrc` are written as well (the job uses `--add-report gitlab`).
 
+A push pipeline on a new branch is compared with the default branch. A pipeline on the default branch with no previous commit (its first push, and scheduled or manually run pipelines) has nothing to compare with: the job stops with exit code 2 instead of passing. Use `mode: history` for those (for example a separate scheduled job), or set `BASE_SHA`.
+
 Or write the job yourself:
 
 ```yaml
@@ -174,7 +178,9 @@ npx gitleaks-secret-scanner --setup-husky                    # pre-commit
 npx gitleaks-secret-scanner --setup-husky --hook pre-push    # pre-push (scans the pushed commits)
 ```
 
-This installs husky v9 if needed (with your package manager), adds the `prepare` script and writes the hook. In a monorepo where `package.json` is in a subfolder, the hook `cd`s into it. Running it twice does not add a second line.
+This installs husky v9 if needed (with your package manager), adds the `prepare` script and writes the hook. In a monorepo where `package.json` is in a subfolder, the hook `cd`s into it in a subshell: `(cd "sub" && npx --no-install gitleaks-secret-scanner)`. Running it twice does not add a second line.
+
+**Yarn Plug'n'Play:** hooks and `npx` need `node_modules/.bin`. Set `nodeLinker: node-modules` in `.yarnrc.yml`, or use `--setup-git-hook --command "yarn gitleaks-secret-scanner"`.
 
 ### Plain git hooks
 
@@ -183,7 +189,11 @@ npx gitleaks-secret-scanner --setup-git-hook                  # .git/hooks/pre-c
 npx gitleaks-secret-scanner --setup-git-hook --hook pre-push
 ```
 
-An existing hook is left alone unless you pass `--force`, which saves it as `<hook>.backup` (then `<hook>.backup.1`, `.2`, … so an earlier backup is never overwritten; the scanner's own hook is simply rewritten). Use `--command "<cmd>"` to change what the hook runs. `--setup-git-hook` and `--doctor` follow `core.hooksPath` (including `~`).
+An existing hook is left alone unless you pass `--force`. A hook that already runs the scanner (including one written by 2.x) is upgraded in place, and its other commands are kept. Only a foreign hook is saved as `<hook>.backup` (then `<hook>.backup.1`, `.2`, … so an earlier backup is never overwritten). Use `--command "<cmd>"` to change what the hook runs. `--setup-git-hook` and `--doctor` follow `core.hooksPath` (including `~`).
+
+Generated hooks run `npx --no-install gitleaks-secret-scanner` when the project depends on the scanner (a missing install fails the hook), and `npx --yes gitleaks-secret-scanner@<version>` in a plain repository with no dependency on it. Never a bare `npx gitleaks-secret-scanner`: when the package is missing, npx fetches whatever npm's `latest` is. Run from a monorepo sub-folder that has its own `package.json`, `--setup-git-hook` writes a `(cd "sub" && ...)` block, so that folder's installed version runs.
+
+**Pre-push:** the scanner reads the refs being pushed from stdin, so put it before any command that reads stdin (for example `git lfs pre-push "$@"`). With no ref lines on stdin it scans every unpushed branch and tag (`HEAD --branches --tags --not --remotes`), which can report secrets on local branches you are not pushing.
 
 ### pre-commit framework
 
@@ -205,11 +215,15 @@ GUI clients (GitHub Desktop, Sourcetree, VS Code's git panel, IntelliJ) often st
 
 To fix it, make Node visible to the GUI client:
 
-- **macOS with nvm/fnm/volta:** start the client from a terminal (`open -a "GitHub Desktop"`), or add Node to the hook with `--command "PATH=\"$HOME/.volta/bin:$PATH\" npx gitleaks-secret-scanner"`.
+- **macOS with nvm/fnm/volta:** start the client from a terminal (`open -a "GitHub Desktop"`), or add Node to the hook with `--command "PATH=\"$HOME/.volta/bin:$PATH\" npx --no-install gitleaks-secret-scanner"`.
 - **husky:** put the `PATH` export in `~/.config/husky/init.sh`, which husky v9 sources before every hook.
 - **Windows:** make sure Node's install folder is on the system `PATH`, not only in your shell profile.
 
 Skip a single commit with `GITLEAKS_SKIP=1 git commit ...` (it prints a warning), or `git commit --no-verify`.
+
+### Removing the hooks
+
+Delete the `# gitleaks-secret-scanner` block (the marker line, the `npx` check and the scanner command) from `.husky/<hook>` or `.git/hooks/<hook>`, and delete the file if nothing else is left in it. Then run `npx --no-install gitleaks-secret-scanner --clean-all` to delete the cached engines, and uninstall the package.
 
 ## AI coding agents
 
@@ -221,16 +235,18 @@ Coding agents write files without going through `git commit`. The agent hook che
     "PreToolUse": [
       {
         "matcher": "Write|Edit|MultiEdit|NotebookEdit",
-        "hooks": [{ "type": "command", "command": "npx gitleaks-secret-scanner --agent-hook claude" }]
+        "hooks": [{ "type": "command", "command": "npx --no-install gitleaks-secret-scanner --agent-hook claude" }]
       }
     ]
   }
 }
 ```
 
+That command is for a project that depends on the scanner. Anywhere else pin a version: `npx --yes gitleaks-secret-scanner@<version> --agent-hook claude`. Never use a bare `npx gitleaks-secret-scanner`: when the package is missing, npx fetches whatever npm's `latest` is.
+
 A blocked edit returns exit code 2 with the file, line and rule (never the secret), so the agent can use an environment variable instead. The hook **fails closed**: an engine or config error, or a write payload it cannot read (including empty input), also blocks the edit (exit 2). It waits for the whole payload, however slowly it arrives. `GITLEAKS_SKIP=1` skips it.
 
-Your `.gitleaks.toml` and `gitleaks:allow` comments apply. Secrets already in a file do not block an edit or a full-file write that keeps them; only new ones do. `.gitleaksignore` fingerprints apply to real lines of files inside the repository (an edit is applied to the current file before scanning); for snippets that are not a file in the repository, only `gitleaks:allow` works.
+Your `.gitleaks.toml` and `gitleaks:allow` comments apply. Secrets already in a file do not block an edit or a full-file write that keeps them; only new ones do. `.gitleaksignore` fingerprints apply to real lines of files inside the repository (an edit is applied to the current file before scanning); for snippets that are not a file in the repository, only `gitleaks:allow` works. The hook drops the engine's `--redact` from `additionalArgs`, so a secret replaced with a different one is still seen as new.
 
 ## VS Code
 
@@ -285,7 +301,7 @@ Reports and `--json` redact secrets. Use `--redact=<percent>` to show part of ea
 
 ## Configuration
 
-Settings are read in this order, first wins: command-line flags, environment variables, `.gitleaksrc` (JSON) in the repository root, then a `"gitleaks-secret-scanner"` key in `package.json`. For the gitleaks config this means `-c` beats `GITLEAKS_CONFIG`/`GITLEAKS_CONFIG_TOML`, which beat `configPath` (with a warning). Paths in `.gitleaksrc`/`package.json` are relative to the repository root. A `null` value means "not set".
+Settings are read in this order, first wins: command-line flags, environment variables, `.gitleaksrc` (strict JSON: no comments or trailing commas) in the repository root, then a `"gitleaks-secret-scanner"` key in `package.json`. For the gitleaks config this means `-c` beats `GITLEAKS_CONFIG`/`GITLEAKS_CONFIG_TOML`, which beat `configPath` (with a warning). Paths in `.gitleaksrc`/`package.json` are relative to the repository root. A `null` value means "not set". `--config`/`-c`, `--gitleaks-ignore-path`/`-i` and `--baseline-path`/`-b` in `additionalArgs` are read as `configPath`, `ignorePath` and `baselinePath` (relative to the repository root); they beat a `configPath` key, and `GITLEAKS_CONFIG` still beats both.
 
 ```json
 {
@@ -302,11 +318,11 @@ Settings are read in this order, first wins: command-line flags, environment var
 }
 ```
 
-Other keys: `ignorePath`, `depth` (`scanDepth`, its 2.x name, still works), `includeSecrets`, `annotations`, and the 2.x keys `htmlReport`, `reportFormat`, `reportPath`. `base`, `head`, `useSystemBinary` and `binaryPath` are ignored with a warning, so repository files cannot pick the scanned range or the executable: use `--base`/`--head` (or `BASE_SHA`/`HEAD_SHA`), `--use-system-binary` (or `GITLEAKS_USE_SYSTEM_BINARY=1`) and `GITLEAKS_BINARY`. Unknown keys produce a warning; a value of the wrong type (for example `"warnOnly": "false"`) is an error (exit 2). `--doctor`, `--version` and `--engine-version` still run and show it as a warning.
+Other keys: `ignorePath`, `includeSecrets`, `annotations`, and the 2.x keys `htmlReport`, `reportFormat`, `reportPath`. `base`, `head`, `depth`, `scanDepth`, `useSystemBinary` and `binaryPath` are ignored with a warning, so repository files cannot pick the scanned range or the executable: use `--base`/`--head` (or `BASE_SHA`/`HEAD_SHA`), `--depth`, `--use-system-binary` (or `GITLEAKS_USE_SYSTEM_BINARY=1`) and `GITLEAKS_BINARY`. Unknown keys produce a warning; a value of the wrong type (for example `"warnOnly": "false"`) is an error (exit 2). `--doctor`, `--version` and `--engine-version` still run and show it as a warning.
 
 The gitleaks rules live in `.gitleaks.toml` (also `gitleaks.toml` or `.gitleaks/config.toml`). `npx gitleaks-secret-scanner --init` creates one in the repository root that extends the default rules, and prints its path. Flags the wrapper does not know are passed to gitleaks, for example `--enable-rule aws-access-token` or `--max-decode-depth 3`. Flags that would change what is scanned (`--source`, `--log-opts`, `--no-git`, `--staged`, `--exit-code`) are managed by the wrapper. Flags that take no value (`--warn-only`, `--json`, `--quiet`, `--no-cache`, `--force`, …) reject `--flag=value` with exit 2, so `--warn-only=false` cannot turn the option on. A short-flag cluster that contains `-s` (`-vs DIR`) or hides a wrapper flag that takes a value (`-vc file`) is an error too.
 
-Config is read only from the repository root (or `-c`). A `.gitleaksrc`, `.gitleaks.toml` or `package.json` `"gitleaks-secret-scanner"` block in a sub-folder (2.x read the current folder) is ignored with a warning: move it to the root, or pass `-c sub/.gitleaks.toml`. An unparsable `.gitleaksrc` is skipped with a warning.
+Config is read only from the repository root (or `-c`). A `.gitleaksrc`, `.gitleaks.toml` or `package.json` `"gitleaks-secret-scanner"` block in a sub-folder (2.x read the current folder) is ignored with a warning: move it to the root, or pass `-c sub/.gitleaks.toml`. A `.gitleaksrc` that cannot be read or parsed stops scans and the agent hook with exit 2; `--doctor`, `--help` and `--version` only warn. A broken `package.json` is an error only when it mentions `gitleaks-secret-scanner`.
 
 A relative `GITLEAKS_CONFIG` path, and a relative `[extend] path` inside the config, resolve from the repository root in every mode, so `staged`, `ci`, `files` and `--doctor` load the same rules.
 
@@ -393,7 +409,8 @@ console.log(result.findings.length, result.suppressed, result.engine.version);
 
 - **Start with `npx gitleaks-secret-scanner --doctor`.** It checks Node, git, the engine and its checksum, the cache, your config (by running gitleaks on it, including a `GITLEAKS_CONFIG` / `GITLEAKS_CONFIG_TOML` file), hooks, CI detection and proxy settings.
 - **An engine error (exit 2):** a broken config or an engine flag without its value prints the engine's message and a hint about the config or flag to fix.
-- **"No base commit" in CI:** pass `--base`, or check out with more history (`fetch-depth: 0`).
+- **"No base commit" in CI:** pass `--base`, or check out with more history (`fetch-depth: 0`). On the first push of the default branch, and in scheduled or manual runs of it, there is no base: use `--diff-mode history` there.
+- **Exit 2 from a `staged`, `all`, `push` or `history` scan with a git error:** git failed inside gitleaks, for example a partial clone whose remote is unreachable, or missing or corrupt objects. Fix the clone (`git fsck`, fetch the missing objects) and scan again.
 - **Behind a proxy or offline:** set `HTTPS_PROXY`, use a mirror with `GITLEAKS_DOWNLOAD_BASE_URL`, or point `GITLEAKS_BINARY` at a gitleaks you installed.
 - **Hook does nothing in a GUI client:** see [GUI git clients](#gui-git-clients).
 - **A stack trace for a bug report:** `DEBUG=1 npx gitleaks-secret-scanner`.

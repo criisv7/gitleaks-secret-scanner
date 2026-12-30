@@ -10,10 +10,14 @@ const { compareVersions, makeTempDir, removeDir, trackChild, UserError } = requi
 const STDERR_LIMIT = 64 * 1024;
 // gitleaks colours its log lines; the codes would show up escaped in the error message.
 const ANSI_RE = /\u001b\[[0-9;]*m/g;
+// gitleaks logs a failed `git log` (missing objects, an unreachable promisor remote) and still exits 0 with no findings.
+const GIT_FAILURE_RE = /\[git\] (fatal|error):.*/i;
 
 // gitleaks rejected the scan (broken config, bad flag): a user error, not a bug in this tool.
 class EngineError extends UserError {}
 const ENGINE_HINT = "gitleaks rejected the scan: check your gitleaks config (GITLEAKS_CONFIG, -c, .gitleaks.toml) and any gitleaks flags you passed. --doctor checks the config.";
+
+const GIT_HINT = "Check the repository with git fsck; in a partial or shallow clone make sure the remote is reachable (or fetch the missing objects), then scan again.";
 
 const supportsSubcommands = (version) => !version || compareVersions(version, SUBCOMMANDS_MIN_VERSION) >= 0;
 
@@ -71,6 +75,8 @@ const runEngine = ({ binaryPath, version, target, cwd, configPath, passThrough =
         const log = stderr.replace(ANSI_RE, "").trim();
         if (signal) return reject(new Error(`gitleaks was killed by ${signal}.\n${log}`));
         if (code !== 0) return reject(new EngineError(`gitleaks exited with code ${code}.\n${log}`, ENGINE_HINT));
+        const gitFailure = target.type === "git" && GIT_FAILURE_RE.exec(log);
+        if (gitFailure) return reject(new UserError(`git failed while gitleaks read the history, so the scan is incomplete: ${gitFailure[0]}\n${log}`, GIT_HINT));
         if (!fs.existsSync(reportPath)) return reject(new Error(`gitleaks did not write a report.\n${log}`));
         const raw = fs.readFileSync(reportPath, "utf8").trim();
         resolve(raw ? JSON.parse(raw) : []);

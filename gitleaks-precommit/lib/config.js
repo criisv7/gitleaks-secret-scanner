@@ -37,12 +37,15 @@ const RC_KEYS = [
   "format", "cache",
 ];
 
-// Keys a repository file may not set: they pick the executable, or the commit range a CI scan checks.
+// Keys a repository file may not set: they pick the executable, or the commit range a scan checks.
+const RANGE_WHY = "a repository file cannot choose the commit range of a scan.";
 const RC_IGNORED = {
   binaryPath: "repository files cannot choose the executable. Set GITLEAKS_BINARY=/path/to/gitleaks instead.",
   useSystemBinary: "repository files cannot choose the executable. Pass --use-system-binary or set GITLEAKS_USE_SYSTEM_BINARY=1 instead.",
   base: "a repository file cannot choose the commit range of a scan. Pass --base or set BASE_SHA instead.",
   head: "a repository file cannot choose the commit range of a scan. Pass --head or set HEAD_SHA instead.",
+  depth: `${RANGE_WHY} Pass --depth instead.`,
+  scanDepth: `${RANGE_WHY} Pass --depth instead.`,
 };
 
 // Config files 3.x reads only from the repository root; a copy in a sub-folder (2.x read cwd) is ignored with a warning.
@@ -305,14 +308,31 @@ const RESERVED_WITH_VALUE = ["--source", "-s", "--log-opts", "--report-template"
 const RC_REPORT_FLAGS = ["--report-path", "-r", "--report-format", "-f"];
 const RC_REPORT_SHORT = ["-r", "-f"];
 
+// Engine path flags in additionalArgs become wrapper options: resolved from the root, cached by content, usable in dir scans.
+const RC_LIFTED = { "--config": "configPath", "-c": "configPath", "--gitleaks-ignore-path": "ignorePath", "-i": "ignorePath", "--baseline-path": "baselinePath", "-b": "baselinePath" };
+
 // 2.x configs often carry flags 3.0 manages itself; drop them with a warning so upgrades do not block commits.
+// Returns { kept, lifted }: the flags still passed to the engine, and the path options taken out of them.
 const rcPassThrough = (args, warnings) => {
   const list = [].concat(args || []).map(String);
   const kept = [];
+  const lifted = {};
   for (let i = 0; i < list.length; i++) {
     const cluster = shortCluster(list[i]);
     const reservedShort = cluster && (RESERVED_SHORT.includes(cluster.flag) || RC_REPORT_SHORT.includes(cluster.flag));
     const flag = reservedShort ? cluster.flag : list[i].split("=")[0];
+    const long = list[i].startsWith("--") && RC_LIFTED[flag];
+    const short = !reservedShort && !list[i].startsWith("--") && cluster && RC_LIFTED[cluster.flag];
+    if (long || short) {
+      const inlineValue = long ? (list[i].includes("=") ? list[i].slice(flag.length + 1) : null) : cluster.value;
+      const value = inlineValue !== null ? inlineValue : list[i + 1];
+      if (isStr(value)) {
+        if (short && cluster.at > 0) kept.push(list[i].slice(0, cluster.at + 1)); // "-vc x" keeps "-v"
+        if (inlineValue === null) i++;
+        lifted[long || short] = value;
+        continue;
+      }
+    }
     const inline = reservedShort ? cluster.value !== null : list[i].includes("=");
     const report = RC_REPORT_FLAGS.includes(flag);
     if (!RESERVED_ENGINE_FLAGS.includes(flag) && !report) {
@@ -327,7 +347,7 @@ const rcPassThrough = (args, warnings) => {
         : `Ignoring ${flag} in additionalArgs: gitleaks-secret-scanner manages it (use --diff-mode to choose what is scanned).`,
     );
   }
-  return kept;
+  return { kept, lifted };
 };
 
 // Windows editors (PowerShell 5.1, older Notepad) write a byte-order mark; npm and VS Code accept it, so do we.
@@ -337,12 +357,20 @@ const readText = (file) => {
   return buf.toString("utf8").replace(/^\uFEFF/, "");
 };
 
-const readJson = (file, warnings) => {
+// An unreadable or broken config must not silently drop its rules: an error, except for the diagnostic commands.
+// mayHoldConfig(text) false: the file cannot carry scanner settings (a package.json without the key), so it is skipped.
+const readJson = (file, warnings, lenient, mayHoldConfig = () => true) => {
+  let text = null;
   try {
-    return JSON.parse(readText(file));
+    text = readText(file);
+    return JSON.parse(text);
   } catch (err) {
-    warnings.push(`Could not parse ${path.basename(file)} (${err.message}); ignoring it.`);
-    return null;
+    const msg = `Could not ${text === null ? "read" : "parse"} ${path.basename(file)} (${err.message}).`;
+    if (lenient || (text !== null && !mayHoldConfig(text))) {
+      warnings.push(`${msg} Ignoring it.`);
+      return null;
+    }
+    throw new UserError(msg, `Fix ${path.basename(file)} (strict JSON: no comments or trailing commas), or remove it.`);
   }
 };
 
@@ -373,8 +401,6 @@ const RC_CHECKS = {
   configPath: STRING,
   ignorePath: STRING,
   baselinePath: STRING,
-  depth: (v) => (Number.isInteger(v) && v > 0 ? null : "must be a positive whole number"),
-  scanDepth: (v) => (Number.isInteger(v) && v > 0 ? null : "must be a positive whole number"),
   reports: (v) => ([].concat(v).every(reportItem) ? null : 'must be a report spec ("sarif=out.sarif") or a list of them'),
   htmlReport: (v) => (typeof v === "boolean" || isStr(v) ? null : "must be true or a file path"),
   reportFormat: STRING,
@@ -414,19 +440,14 @@ const checkRc = (obj, source, warnings, lenient) => {
     warnings.push(msg);
     delete out[key];
   }
-  // 2.x name of "depth".
-  if (out.scanDepth !== undefined) {
-    if (out.depth === undefined) out.depth = out.scanDepth;
-    delete out.scanDepth;
-  }
   return out;
 };
 
 const rcFrom = (root, warnings, lenient = false) => {
   const rcPath = path.join(root, ".gitleaksrc");
   const pkgPath = path.join(root, "package.json");
-  const rc = fs.existsSync(rcPath) ? readJson(rcPath, warnings) || {} : {};
-  const pkgJson = fs.existsSync(pkgPath) ? readJson(pkgPath, warnings) || {} : {};
+  const rc = fs.existsSync(rcPath) ? readJson(rcPath, warnings, lenient) || {} : {};
+  const pkgJson = fs.existsSync(pkgPath) ? readJson(pkgPath, warnings, lenient, (t) => t.includes('"gitleaks-secret-scanner"')) || {} : {};
   const fromPkg = (pkgJson && pkgJson["gitleaks-secret-scanner"]) || {};
   const merged = { ...checkRc(fromPkg, 'package.json "gitleaks-secret-scanner"', warnings, lenient), ...checkRc(rc, ".gitleaksrc", warnings, lenient) };
   const unknown = Object.keys(merged).filter((k) => !RC_KEYS.includes(k));
@@ -487,7 +508,10 @@ const loadConfig = (argv, root = process.cwd(), env = process.env, cwd = process
   }
   // help and the diagnostic commands must work even with a broken config (bad keys become warnings).
   const lenient = ["help", "about", "doctor", "version", "engine-version"].includes(cli.commands[0]);
-  const rc = rcFrom(root, warnings, lenient);
+  const rcRaw = rcFrom(root, warnings, lenient);
+  const rcArgs = rcPassThrough(rcRaw.additionalArgs, warnings);
+  // additionalArgs came after the wrapper's own flags, so their --config/-i/-b won: keep that order.
+  const rc = { ...rcRaw, ...rcArgs.lifted };
   const pick = (k) => (cli[k] !== undefined ? cli[k] : rc[k]);
   // CLI paths are relative to cwd; config-file paths are relative to the folder holding the config.
   const abs = (p) => (typeof p === "string" && p && !path.isAbsolute(p) ? path.resolve(root, p) : p);
@@ -532,7 +556,7 @@ const loadConfig = (argv, root = process.cwd(), env = process.env, cwd = process
     warnOnly: Boolean(pick("warnOnly")),
     useSystemBinary: Boolean(cli.useSystemBinary) || env.GITLEAKS_USE_SYSTEM_BINARY === "1",
     annotations: pick("annotations") !== false,
-    passThrough: [...rcPassThrough(rc.additionalArgs, warnings), ...cli.passThrough],
+    passThrough: [...rcArgs.kept, ...cli.passThrough],
     quiet: Boolean(cli.quiet),
     verbose: Boolean(cli.verbose),
     command: cli.command,

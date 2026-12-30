@@ -113,12 +113,14 @@ describe("config loading", () => {
     assert.equal(tomlVersion(dir), "8.24.0");
   });
 
-  test("unknown keys warn, invalid JSON warns, invalid values throw", () => {
+  test("unknown keys warn, invalid JSON throws (warns for --doctor), invalid values throw", () => {
     const dir = h.tmp("cfg2");
     h.write(dir, ".gitleaksrc", JSON.stringify({ verbosity: "info", exclusions: [] }));
     assert.match(loadConfig([], dir, {}).warnings.join(), /unknown config key\(s\): verbosity, exclusions/);
     h.write(dir, ".gitleaksrc", "{ nope");
-    assert.match(loadConfig([], dir, {}).warnings.join(), /Could not parse \.gitleaksrc/);
+    assert.throws(() => loadConfig([], dir, {}), /Could not parse \.gitleaksrc/);
+    assert.match(loadConfig(["--doctor"], dir, {}).warnings.join(), /Could not parse \.gitleaksrc/);
+    h.write(dir, ".gitleaksrc", "{}");
     assert.throws(() => loadConfig(["--diff-mode", "everything"], dir, {}), /Invalid --diff-mode/);
     assert.throws(() => loadConfig(["--hook", "post-commit"], dir, {}), /Unsupported --hook/);
     // A 2.x .gitleaksrc must not block commits after upgrading: managed flags are dropped with a warning.
@@ -407,7 +409,7 @@ describe("push refs and hooks", () => {
     const block = hooks.hookBlock(hooks.defaultCommand("pre-push"), "packages/web");
     assert.match(block, /^# gitleaks-secret-scanner\n/);
     assert.match(block, /command -v npx/);
-    assert.match(block, /cd "packages\/web" && npx gitleaks-secret-scanner --diff-mode push/);
+    assert.match(block, /\(cd "packages\/web" && npx --yes gitleaks-secret-scanner@\S+ --diff-mode push\)/);
     assert.ok(!hooks.hookBlock("node scan.js").includes("command -v npx"));
     assert.ok(hooks.alreadyConfigured("npx gitleaks-secret-scanner\n"));
     assert.ok(!hooks.alreadyConfigured('echo "run npx gitleaks-secret-scanner later"\n'));

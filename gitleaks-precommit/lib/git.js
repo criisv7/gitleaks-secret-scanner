@@ -92,8 +92,12 @@ const treeChanges = (fromTree, toTree, cwd) => {
 // True when a rename- and copy-detecting diff of the two trees pairs any files up.
 const hasRenames = (fromTree, toTree, cwd) => git(["diff-tree", "-r", "-z", "-M", "-C", "--diff-filter=RC", "--name-only", fromTree, toTree], { cwd }) !== "";
 
+// Paths as raw bytes (latin1 strings: one char per byte), so names that are not valid UTF-8 never decode to the same string.
 const changedFiles = (base, head, cwd) =>
-  splitZ(git(["diff", "--name-only", "-z", "--no-renames", "--diff-filter=d", base, head, "--"], { cwd }));
+  splitZ(git(["diff", "--name-only", "-z", "--no-renames", "--diff-filter=d", base, head, "--"], { cwd, encoding: "latin1" }));
+
+// A raw (latin1) path as text for display and for the scan folder.
+const decodePath = (raw) => Buffer.from(raw, "latin1").toString("utf8");
 
 const mergeBase = (a, b, cwd) => {
   const out = tryGit(["merge-base", a, b], { cwd });
@@ -102,10 +106,10 @@ const mergeBase = (a, b, cwd) => {
 
 const fetchCommit = (sha, cwd) => tryGit(["fetch", "--no-tags", "--quiet", "--depth=1", "origin", sha], { cwd }) !== null;
 
-// Tree entries of `rev` by path: { type, id }. -z keeps any path (even one with a newline) byte-exact.
+// Tree entries of `rev` by raw (latin1) path: { type, id }. -z keeps any path (even one with a newline) byte-exact.
 const treeEntries = (rev, cwd) => {
   const out = new Map();
-  for (const rec of splitZ(git(["ls-tree", "-r", "-z", "--full-tree", rev], { cwd }))) {
+  for (const rec of splitZ(git(["ls-tree", "-r", "-z", "--full-tree", rev], { cwd, encoding: "latin1" }))) {
     const m = /^\d+ (\w+) ([0-9a-f]+)\t([\s\S]+)$/.exec(rec);
     if (m) out.set(m[3], { type: m[1], id: m[2] });
   }
@@ -122,7 +126,7 @@ const blobSizes = (ids, cwd) => {
   });
 };
 
-// Writes the blobs of `files` at `rev` under destDir (at as(file)) fed blob ids, never paths: small blobs in chunks
+// Writes the blobs of `files` (raw latin1 paths, as changedFiles returns them) at `rev` under destDir (at as(file)) fed blob ids, never paths: small blobs in chunks
 // through `git cat-file --batch`, large ones streamed to disk, so memory stays bounded however big the change is.
 // Files are created exclusively: when the target (or a folder on its way) already exists, as happens when the
 // filesystem folds two names into one, onClash(file) is called and the file is left for another folder; without
@@ -347,6 +351,7 @@ module.exports = {
   indexTree,
   workingTree,
   changedFiles,
+  decodePath,
   hasRenames,
   emptyTree,
   treeChanges,

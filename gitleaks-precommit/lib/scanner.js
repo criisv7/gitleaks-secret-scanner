@@ -349,9 +349,10 @@ const scanCi = async (ctx) => {
   if (files.length === 0) return { findings: [], range };
 
   // Paths differing only in case are separate files in git but one file on macOS/Windows: scan them in separate batches.
-  const entries = files.map((f) => ({ rel: f, display: f }));
+  // Blobs are looked up by raw bytes (key); two names that decode to the same text collide like case variants do.
+  const entries = files.map((f) => ({ key: f, rel: G.decodePath(f), display: G.decodePath(f) }));
   const write = (batch, dir, clash) => {
-    const as = new Map(batch.map((e) => [e.rel, e]));
+    const as = new Map(batch.map((e) => [e.key, e]));
     return G.writeBlobsAt(head, [...as.keys()], dir, ctx.root, (f) => as.get(f).path, (f) => clash(as.get(f))).length > 0;
   };
   const found = await scanLayouts(ctx, entries, write);
@@ -419,6 +420,8 @@ const parsePushRefs = (text) =>
     .filter((p) => p.length === 4)
     .map(([localRef, localSha, remoteRef, remoteSha]) => ({ localRef, localSha, remoteRef, remoteSha }));
 
+const ALL_UNPUSHED = "HEAD --branches --tags --not --remotes";
+
 const pushRanges = (refs, root, env = process.env) => {
   // The pre-commit framework passes the push range in env vars instead of stdin.
   if (refs.length === 0 && env.PRE_COMMIT_FROM_REF && env.PRE_COMMIT_TO_REF) {
@@ -428,10 +431,8 @@ const pushRanges = (refs, root, env = process.env) => {
   // A push that includes the root commit: pre-commit sets only the pushed local ref (which may not be HEAD).
   const local = env.PRE_COMMIT_LOCAL_BRANCH;
   if (refs.length === 0 && local && !/\s/.test(local) && G.hasCommit(local, root)) return [`${local} --not --remotes`];
-  if (refs.length === 0) {
-    const upstream = G.upstreamOf(root);
-    return [upstream ? `${upstream}..HEAD` : "HEAD --not --remotes"];
-  }
+  // No ref lines (an earlier command in the hook, e.g. `git lfs pre-push`, read them): every unpushed branch and tag.
+  if (refs.length === 0) return [ALL_UNPUSHED];
   return refs
     .filter((r) => !ZERO_SHA.test(r.localSha))
     .map((r) => (!ZERO_SHA.test(r.remoteSha) && G.hasCommit(r.remoteSha, root) ? `${r.remoteSha}..${r.localSha}` : `${r.localSha} --not --remotes`));
@@ -439,6 +440,7 @@ const pushRanges = (refs, root, env = process.env) => {
 
 const scanPush = async (ctx) => {
   const ranges = pushRanges(parsePushRefs(ctx.opts.pushRefs), ctx.root);
+  if (ranges[0] === ALL_UNPUSHED) ctx.log("No ref lines on stdin (run the scanner before any command that reads them): scanning every unpushed branch and tag.");
   const findings = [];
   for (const logOpts of ranges) {
     const count = G.commitCount(logOpts.split(" "), ctx.root);

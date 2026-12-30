@@ -136,6 +136,9 @@ const blockMessage = (findings) =>
  * @param {string} stdinText raw hook JSON
  * @param {object} scanOptions passed to scan() (version, configPath, ...)
  */
+// The engine's --redact makes every Secret "REDACTED", so a swapped secret would look already present; the hook never prints secrets.
+const ENGINE_REDACT_RE = /^--redact(=|$)/;
+
 const runAgentHook = async (stdinText, scanOptions = {}) => {
   if (process.env.GITLEAKS_SKIP === "1") return { code: EXIT_ALLOW, stderr: "gitleaks-secret-scanner: GITLEAKS_SKIP=1, secret scan skipped." };
   if (!String(stdinText || "").trim()) {
@@ -152,7 +155,8 @@ const runAgentHook = async (stdinText, scanOptions = {}) => {
     const contents = proposedContents(event, cwd);
     if (contents.length === 0) return { code: EXIT_ALLOW, stderr: "" };
     const findings = [];
-    for (const c of contents) findings.push(...(await scanOne(c, cwd, scanOptions)));
+    const opts = { ...scanOptions, passThrough: (scanOptions.passThrough || []).filter((a) => !ENGINE_REDACT_RE.test(a)) };
+    for (const c of contents) findings.push(...(await scanOne(c, cwd, opts)));
     return findings.length ? { code: EXIT_BLOCK, stderr: blockMessage(findings), findings } : { code: EXIT_ALLOW, stderr: "" };
   } catch (err) {
     return { code: EXIT_BLOCK, stderr: `gitleaks-secret-scanner could not scan this edit, so it was blocked: ${cleanLines(err.message)}\n${SKIP_HINT}` };

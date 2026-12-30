@@ -70,7 +70,15 @@ These fixes were planned as a 2.1.2 hotfix; they ship in 3.0.0-beta.1 instead, s
 - Relative paths in `.gitleaksrc` / `package.json` (`configPath`, `ignorePath`, `baselinePath`, report paths) resolve against the folder holding that file, so they work from sub-folders; CLI paths stay relative to the current folder.
 - A gitleaks error (broken config, an engine flag without its value) is reported as a config or flag problem with a hint, instead of "Unexpected error ... report it". The exit code is still 2.
 - A `.gitleaksrc` / `package.json` saved with a byte-order mark (UTF-8 or UTF-16, as PowerShell 5.1 and older Notepad write) is read instead of being skipped.
-- The 2.x `.gitleaksrc` key `scanDepth` is read as `depth`.
+- `--setup-husky` and `--setup-git-hook --force` upgrade a 2.x hook in place: the scanner line keeps its position and indentation (inside `if`/`fi`, a function or a `case` branch), and every other command in the hook keeps running. `--setup-git-hook --force` no longer moves a 2.x hook's other commands into `.backup`.
+- Generated hooks run `npx --no-install gitleaks-secret-scanner` when the project depends on the scanner (a missing install fails the hook), and `npx --yes gitleaks-secret-scanner@<this version>` anywhere else. A bare `npx gitleaks-secret-scanner` silently downloaded npm's `latest` (2.1.1) in plain repositories, Yarn Plug'n'Play projects or after an uninstall, which let pushes and agent edits with secrets through. A monorepo `cd` runs in a subshell.
+- `--setup-git-hook` run from a sub-folder npm project (monorepo) makes the hook `cd` there, so the installed version runs instead of one npx downloads.
+- `--setup-husky` in a Yarn Plug'n'Play project explains that husky and npx need `node_modules` (`nodeLinker: node-modules`) instead of saying husky is not installed, and the install hint names your package manager.
+- `--config`/`-c`, `--gitleaks-ignore-path`/`-i` and `--baseline-path`/`-b` in `.gitleaksrc` `additionalArgs` are read as `configPath`, `ignorePath` and `baselinePath` (relative to the repository root). The scan cache follows edits to that config, and `files`, `ci`, pre-commit framework and agent-hook scans load it instead of exiting 2.
+- Pre-push with no ref lines on stdin (an earlier `git lfs pre-push "$@"` in the hook read them) scans every unpushed branch and tag, not only `HEAD`, so pushing another branch is checked.
+- JUnit reports keep emoji and other non-BMP characters in file names and messages.
+- `--diff-mode ci` on the first push of the default branch (GitHub `before` or GitLab `CI_COMMIT_BEFORE_SHA` all zeros), and in GitLab scheduled or manual pipelines on it, stops with exit 2 and a hint (`BASE_SHA` or `--diff-mode history`). The fallback base, `origin/<default branch>`, was the head itself, so the scan logged "nothing to scan" and passed: the GitHub Action and the GitLab component never scanned that code.
+- GitHub merge queue (`merge_group`) runs are compared with `merge_group.base_sha`, not the default branch, so a queue on a release branch no longer fails on secrets already on that branch. `--doctor` reports the kind as `merge_group`.
 - A `.gitleaksrc`, `.gitleaks.toml` or `package.json` `"gitleaks-secret-scanner"` block in a sub-folder between the current folder and the repository root is reported with a warning: 3.x reads config only from the root (2.x read the current folder).
 - `--doctor` checks the config in `GITLEAKS_CONFIG` / `GITLEAKS_CONFIG_TOML` by running gitleaks on it, instead of reporting the default rules.
 - `--setup-husky` upgrades a 2.x hook to the current block (with the `npx` PATH check), keeping its command, and `--force` rewrites the scanner's own block. It runs husky's JavaScript entry without a shell, so projects in folders with spaces work on Windows.
@@ -104,6 +112,11 @@ These fixes were planned as a 2.1.2 hotfix; they ship in 3.0.0-beta.1 instead, s
 - CSV reports are safe against formula injection; the HTML report runs one hashed inline script under a strict CSP.
 - Console output never prints secrets, and the gitleaks engine's own stdout (which can contain them with `-v`) is never shown.
 - `base` and `head` in `.gitleaksrc` / `package.json` are ignored with a warning, so a pull request can no longer point `--diff-mode ci` at an empty range (`"base": "HEAD"`) and pass. Use `--base`/`--head` or `BASE_SHA`/`HEAD_SHA`.
+- `depth` (and the 2.x `scanDepth`) in `.gitleaksrc` / `package.json` are ignored with a warning, so a pushed `{"depth": 1}` can no longer stop a `history` scan before earlier commits of the same push. Use `--depth`.
+- A `.gitleaksrc` that cannot be read or parsed (a trailing comma, a comment, no read permission), or a broken `package.json` that mentions `gitleaks-secret-scanner`, is an error (exit 2) for scans and the agent hook instead of being skipped with a warning, which dropped its `configPath` rules and passed. `--doctor`, `--help` and `--version` still only warn.
+- `staged`, `all`, `push` and `history` scans exit 2 when git fails inside gitleaks (missing or corrupt objects, a partial clone whose remote is unreachable). gitleaks logged the error, scanned 0 commits and exited 0, so the scan printed "No secrets found".
+- `--diff-mode ci` looks files up by their raw bytes: two file names that are not valid UTF-8 (`cfg\xfe.txt`, `cfg\xff.txt`) decoded to the same text, and one of them was never scanned.
+- The AI agent hook drops the engine's `--redact` from `additionalArgs`: every secret then read "REDACTED", so replacing a secret with a different one looked like keeping it and was allowed.
 - `useSystemBinary` in `.gitleaksrc` / `package.json` is ignored with a warning, like `binaryPath`: under `npx` a repository could otherwise supply the `gitleaks` on `PATH`. Use `--use-system-binary` or `GITLEAKS_USE_SYSTEM_BINARY=1`.
 - Report and baseline files are written through a temporary file renamed into place, so a symlink committed at the report path is replaced, never followed. Report paths from `.gitleaksrc` / `package.json` must stay inside the repository (exit 2 otherwise).
 - `--report-path`/`-r` and `--report-format`/`-f` in `additionalArgs` are ignored with a warning: they redirected the engine's own unredacted report into the repository.
@@ -127,15 +140,16 @@ Most projects only need `npm i -D gitleaks-secret-scanner@beta`. Check these:
 | Latest gitleaks by default | pinned 8.30.1 | `--gitleaks-version latest` for the newest |
 | husky v4–v8 | husky v9+ only | upgrade husky, or use `--setup-git-hook` |
 | Unknown `.gitleaksrc` keys (`verbosity`, `exclusions`, ...) ignored silently | ignored with a warning | remove them; use `.gitleaks.toml` allowlists for exclusions |
-| Hooks generated by 2.x | still work | re-run `--setup-husky` to get the `npx` PATH check (plain `.git/hooks`: `--setup-git-hook --force`) |
+| Hooks generated by 2.x | still work, but a bare `npx gitleaks-secret-scanner` can fetch npm's `latest` | re-run `--setup-husky` (plain `.git/hooks`: `--setup-git-hook --force`) to get the `npx` PATH check and a pinned / `--no-install` command; other commands in the hook are kept |
 | `.gitleaksrc` / `.gitleaks.toml` next to a sub-folder `package.json`, read from the current folder | read only from the repository root; sub-folder copies are reported with a warning | move them to the root, or pass `-c sub/.gitleaks.toml` |
 | `additionalArgs` in `.gitleaksrc` were replaced by command-line arguments (had no effect) | passed to gitleaks (managed and report flags are dropped with a warning) | check that they still make sense |
-| `useSystemBinary`, `base`, `head` in `.gitleaksrc` / `package.json` | ignored with a warning | `--use-system-binary` or `GITLEAKS_USE_SYSTEM_BINARY=1`; `--base`/`--head` or `BASE_SHA`/`HEAD_SHA` |
+| `useSystemBinary`, `base`, `head`, `depth`, `scanDepth` in `.gitleaksrc` / `package.json` | ignored with a warning | `--use-system-binary` or `GITLEAKS_USE_SYSTEM_BINARY=1`; `--base`/`--head` or `BASE_SHA`/`HEAD_SHA`; `--depth` |
+| A `.gitleaksrc` with a trailing comma or comment was skipped with a warning | exit code 2 | use strict JSON |
 | `binaryPath` in `.gitleaksrc` / `package.json` | ignored with a warning | set `GITLEAKS_BINARY` |
 | Loosely typed `.gitleaksrc` values (`"true"` strings) | exit code 2 | use real JSON booleans and numbers |
 | `--diff-mode all` scanned unstaged and untracked files whole | scans only the lines added | use `--diff-mode files -- <paths>` to scan whole files |
 
-The `.gitleaksrc` keys `version`, `scanDepth` (now `depth`), `htmlReport`, `reportFormat` and `reportPath`, a top-level `version` in `.gitleaks.toml`, `-f`/`-r`, `--html-report`, `--select-version`, `--manage-versions` and `--clean-all` keep working.
+The `.gitleaksrc` keys `version`, `htmlReport`, `reportFormat` and `reportPath`, a top-level `version` in `.gitleaks.toml`, `-f`/`-r`, `--html-report`, `--select-version`, `--manage-versions` and `--clean-all` keep working.
 
 ---
 

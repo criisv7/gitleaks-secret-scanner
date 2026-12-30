@@ -9,6 +9,7 @@
 - A file is scanned from its own git repository even when the workspace folder is a parent folder or a superproject, so that repository's `.gitleaks.toml` rules, `.gitleaksignore` and fingerprints apply (custom-rule secrets were missed).
 - The "Allow this line" quick fix is no longer offered for Dockerfile, Makefile, `.properties`, INI and plain text, where an inline `# gitleaks:allow` breaks the build or changes the value. Use the `.gitleaksignore` quick fix there.
 - Highlights land on the secret on the first line of a file with a UTF-8 BOM.
+- "Ignore this finding" is not offered, and writes nothing, for a finding whose file name has a line break, leading or trailing spaces, or starts with `#`. Such a fingerprint was written to `.gitleaksignore` as several lines, which could ignore a secret in a different file while the clicked finding stayed reported.
 
 ## 0.1.0
 

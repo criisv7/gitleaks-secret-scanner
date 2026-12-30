@@ -243,8 +243,6 @@ describe(".gitleaksrc values are type-checked (fail closed)", () => {
     [{ redactPercent: "50" }, /Invalid "redactPercent"/],
     [{ diffMode: "bogus" }, /Invalid "diffMode"/],
     [{ format: "xml" }, /Invalid "format"/],
-    [{ depth: 0 }, /Invalid "depth"/],
-    [{ scanDepth: 0 }, /Invalid "scanDepth"/],
     [{ cache: "no" }, /Invalid "cache"/],
     [{ annotations: "off" }, /Invalid "annotations"/],
     [{ additionalArgs: [1] }, /Invalid "additionalArgs"/],
@@ -255,8 +253,8 @@ describe(".gitleaksrc values are type-checked (fail closed)", () => {
   for (const [rc, re] of bad) test(`rejects ${JSON.stringify(rc)}`, () => assert.throws(() => loadConfig([], rcDir(rc), {}), re));
 
   test("valid values still load; --help still works with a broken config", () => {
-    const c = loadConfig([], rcDir({ warnOnly: true, includeSecrets: false, redactPercent: 50, diffMode: "all", depth: 3, reports: "sarif" }), {});
-    assert.deepEqual([c.warnOnly, c.includeSecrets, c.redactPercent, c.diffMode, c.depth], [true, false, 50, "all", 3]);
+    const c = loadConfig([], rcDir({ warnOnly: true, includeSecrets: false, redactPercent: 50, diffMode: "all", reports: "sarif" }), {});
+    assert.deepEqual([c.warnOnly, c.includeSecrets, c.redactPercent, c.diffMode], [true, false, 50, "all"]);
     const help = loadConfig(["--help"], rcDir({ diffMode: "bogus", warnOnly: "false" }), {});
     assert.match(help.warnings.join("\n"), /Invalid "diffMode"/);
   });

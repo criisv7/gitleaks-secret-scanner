@@ -183,7 +183,7 @@ class QuickFixes {
         a.diagnostics = [d];
         actions.push(a);
       }
-      if (hit) {
+      if (hit && L.ignorable(hit.fingerprint)) {
         const a = new vscode.CodeAction("Ignore this finding (add fingerprint to .gitleaksignore)", vscode.CodeActionKind.QuickFix);
         a.command = { command: "gitleaksSecretScanner.ignoreFinding", title: a.title, arguments: [hit, document.uri] };
         a.diagnostics = [d];
@@ -197,7 +197,13 @@ class QuickFixes {
 const ignoreFinding = async ({ fingerprint, root }, uri) => {
   const file = path.join(root, ".gitleaksignore");
   const current = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
-  const next = L.addIgnoreLine(current, fingerprint);
+  let next;
+  try {
+    next = L.addIgnoreLine(current, fingerprint);
+  } catch (e) {
+    vscode.window.showWarningMessage(`Gitleaks: ${e.message}`);
+    return;
+  }
   if (next !== null) fs.writeFileSync(file, next);
   vscode.window.setStatusBarMessage(`Gitleaks: added ${fingerprint} to .gitleaksignore`, 5000);
   if (uri) await scan([uri]);

@@ -183,8 +183,13 @@ const byFile = (root, findings, mapping = {}) => {
 
 const message = (f) => `Possible secret (${f.RuleID}): ${String(f.Description || "matches a gitleaks rule").replace(/\.\s*$/, "")}. Remove it and rotate it, or allowlist a false positive.`;
 
-/** Appends a fingerprint to .gitleaksignore text, keeping one per line and no duplicates. */
+// .gitleaksignore is line-based, trimmed, with # comments: a fingerprint outside that (a file name with a newline)
+// would be written as other lines and could ignore a different file's finding.
+const ignorable = (fingerprint) => typeof fingerprint === "string" && fingerprint !== "" && !/[\r\n]/.test(fingerprint) && fingerprint.trim() === fingerprint && !fingerprint.startsWith("#");
+
+/** Appends a fingerprint to .gitleaksignore text, keeping one per line and no duplicates; throws if it cannot round-trip. */
 const addIgnoreLine = (text, fingerprint) => {
+  if (!ignorable(fingerprint)) throw new Error(`This finding cannot be added to .gitleaksignore: its file name has a line break, leading or trailing spaces, or starts with "#". Rename the file, or allowlist it in .gitleaks.toml.`);
   const lines = String(text || "").split(/\r?\n/);
   if (lines.some((l) => l.trim() === fingerprint)) return null;
   const body = String(text || "");
@@ -207,4 +212,4 @@ const allowSuffix = (languageId, lineText) => {
   return `${/\s$/.test(lineText) || lineText === "" ? "" : " "}${tok} gitleaks:allow`;
 };
 
-module.exports = { splitCommand, resolveCli, spawnSpec, utf16Col, hasBom, scanCwd, scanArgs, parseResult, findingRange, byFile, toEditorPath, message, addIgnoreLine, allowSuffix, commentFor };
+module.exports = { splitCommand, resolveCli, spawnSpec, utf16Col, hasBom, scanCwd, scanArgs, parseResult, findingRange, byFile, toEditorPath, message, ignorable, addIgnoreLine, allowSuffix, commentFor };

@@ -184,8 +184,8 @@ describe("hook setup", () => {
     assert.match(cli(["--setup-git-hook", "--force", "--command", "echo two"], { cwd: repo }).stdout, /Already configured/);
     fs.writeFileSync(hookFile, "#!/bin/sh\necho mine\nnpx gitleaks-secret-scanner\n");
     assert.equal(cli(["--setup-git-hook", "--force", "--command", "echo three"], { cwd: repo }).status, 0);
-    assert.equal(fs.readFileSync(`${hookFile}.backup`, "utf8"), "#!/bin/sh\necho mine\nnpx gitleaks-secret-scanner\n", "a hand-written hook is backed up");
-    assert.match(fs.readFileSync(hookFile, "utf8"), /echo three\n$/);
+    assert.ok(!fs.existsSync(`${hookFile}.backup`), "a 2.x hook is upgraded in place, not backed up");
+    assert.equal(fs.readFileSync(hookFile, "utf8"), `#!/bin/sh\necho mine\n${C.HOOK_MARKER}\necho three\n`);
   });
 
   test("--init from a sub-folder writes .gitleaks.toml to the repository root and says where", () => {

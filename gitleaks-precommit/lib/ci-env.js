@@ -16,6 +16,10 @@ const readEvent = (env) => {
 
 const stripRefsHeads = (ref) => (ref ? ref.replace(/^refs\/heads\//, "") : ref);
 
+// A push with no previous commit falls back to the default branch, unless it is the default branch itself:
+// origin/<default> is then the head, and comparing the two would scan nothing and pass. No base is an error instead.
+const fallbackRef = (defaultBranch, branch) => (defaultBranch && branch !== defaultBranch ? defaultBranch : null);
+
 /**
  * Works out the commit range a CI pipeline should scan.
  * `base` is a sha, or `baseRef` a branch to resolve via origin/<branch>.
@@ -30,7 +34,11 @@ const detectCi = ({ base, head } = {}, env = process.env) => {
   if (env.GITHUB_ACTIONS === "true") {
     const event = readEvent(env);
     const pr = event.pull_request;
-    if (pr) {
+    const mg = event.merge_group;
+    if (mg && !pr) {
+      // Merge queue: diff against the queue's base (its target branch), not the default branch.
+      detected = { provider: "github", kind: "merge_group", base: nonEmpty(mg.base_sha), baseRef: nonEmpty(mg.base_sha) ? null : stripRefsHeads(mg.base_ref) || null, head: nonEmpty(env.GITHUB_SHA) || nonEmpty(mg.head_sha) };
+    } else if (pr) {
       const prBase = nonEmpty(pr.base && pr.base.sha);
       const prHead = nonEmpty(pr.head && pr.head.sha);
       const sha = nonEmpty(env.GITHUB_SHA);
@@ -39,11 +47,13 @@ const detectCi = ({ base, head } = {}, env = process.env) => {
       detected = { provider: "github", kind: "pull_request", base: prBase, baseRef: null, head: (useHead && prHead) || sha || prHead };
     } else {
       const defaultBranch = event.repository && event.repository.default_branch;
+      const ref = event.ref || env.GITHUB_REF || "";
+      const branch = ref.startsWith("refs/heads/") ? stripRefsHeads(ref) : null;
       detected = {
         provider: "github",
         kind: "push",
         base: nonEmpty(event.before),
-        baseRef: nonEmpty(event.before) ? null : defaultBranch || null,
+        baseRef: nonEmpty(event.before) ? null : fallbackRef(defaultBranch, branch),
         head: nonEmpty(env.GITHUB_SHA) || nonEmpty(event.after),
       };
     }
@@ -55,7 +65,9 @@ const detectCi = ({ base, head } = {}, env = process.env) => {
         provider: "gitlab",
         kind: "push",
         base: nonEmpty(env.CI_COMMIT_BEFORE_SHA),
-        baseRef: nonEmpty(env.CI_COMMIT_BEFORE_SHA) ? null : env.CI_MERGE_REQUEST_TARGET_BRANCH_NAME || env.CI_DEFAULT_BRANCH || null,
+        baseRef: nonEmpty(env.CI_COMMIT_BEFORE_SHA)
+          ? null
+          : env.CI_MERGE_REQUEST_TARGET_BRANCH_NAME || fallbackRef(env.CI_DEFAULT_BRANCH, env.CI_COMMIT_BRANCH || (env.CI_COMMIT_TAG ? null : env.CI_COMMIT_REF_NAME)),
         head: nonEmpty(env.CI_COMMIT_SHA),
       };
     }

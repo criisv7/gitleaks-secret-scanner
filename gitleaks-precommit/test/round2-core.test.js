@@ -282,18 +282,18 @@ describe("config files", () => {
     const r = h.cli(["--no-cache"], { cwd: repo });
     assert.equal(r.status, 1, r.out);
     assert.match(r.stdout, /corp-token/);
-    fs.writeFileSync(path.join(repo, ".gitleaksrc"), Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(JSON.stringify({ depth: 4 }), "utf16le")]));
-    assert.equal(loadConfig([], repo, {}).depth, 4);
+    fs.writeFileSync(path.join(repo, ".gitleaksrc"), Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(JSON.stringify({ redactPercent: 40 }), "utf16le")]));
+    assert.equal(loadConfig([], repo, {}).redactPercent, 40);
   });
 
-  test('2.x "scanDepth" is read as "depth"', () => {
+  test('"depth" and the 2.x "scanDepth" in .gitleaksrc are ignored with a warning (not unknown keys)', () => {
     const dir = h.tmp("sd");
-    h.write(dir, ".gitleaksrc", JSON.stringify({ diffMode: "history", scanDepth: 2 }));
+    h.write(dir, ".gitleaksrc", JSON.stringify({ diffMode: "history", scanDepth: 2, depth: 5 }));
     const c = loadConfig([], dir, {});
-    assert.equal(c.depth, 2);
+    assert.equal(c.depth, undefined);
+    assert.match(c.warnings.join("\n"), /Ignoring "scanDepth"/);
     assert.doesNotMatch(c.warnings.join("\n"), /unknown config key/);
-    h.write(dir, ".gitleaksrc", JSON.stringify({ scanDepth: 2, depth: 5 }));
-    assert.equal(loadConfig([], dir, {}).depth, 5);
+    assert.equal(loadConfig(["--depth", "2"], dir, {}).depth, 2);
   });
 
   test("a sub-folder config that 3.x does not read is reported", () => {
@@ -339,7 +339,9 @@ describe("hooks", () => {
   test("--setup-husky runs husky's JS entry without a shell (paths with spaces, no .bin shim)", async () => {
     const { repo, project, argsFile } = huskyProject("my app");
     await setup(project);
-    assert.equal(fs.readFileSync(argsFile, "utf8"), `${fs.realpathSync(repo)}|my app/.husky`);
+    const [ranIn, arg] = fs.readFileSync(argsFile, "utf8").split("|");
+    assert.equal(fs.realpathSync.native(ranIn), fs.realpathSync.native(repo)); // Windows: 8.3 short vs long name
+    assert.equal(arg, "my app/.husky");
     assert.match(fs.readFileSync(path.join(project, ".husky", "pre-commit"), "utf8"), new RegExp(C.HOOK_MARKER));
   });
 
@@ -352,7 +354,7 @@ describe("hooks", () => {
     const text = fs.readFileSync(hookFile, "utf8");
     assert.match(text, /husky\.sh/);
     assert.ok(text.includes(C.HOOK_MARKER) && text.includes("command -v npx"), text);
-    assert.equal(text.match(/gitleaks-secret-scanner --diff-mode all/g).length, 1);
+    assert.equal(text.match(/gitleaks-secret-scanner\S* --diff-mode all/g).length, 1);
     assert.doesNotMatch(text, /# Gitleaks secret scanning/);
     assert.equal((await setup(project)).status, "unchanged");
   });
