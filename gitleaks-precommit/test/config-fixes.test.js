@@ -244,7 +244,7 @@ describe(".gitleaksrc values are type-checked (fail closed)", () => {
     [{ diffMode: "bogus" }, /Invalid "diffMode"/],
     [{ format: "xml" }, /Invalid "format"/],
     [{ depth: 0 }, /Invalid "depth"/],
-    [{ useSystemBinary: 1 }, /Invalid "useSystemBinary"/],
+    [{ scanDepth: 0 }, /Invalid "scanDepth"/],
     [{ cache: "no" }, /Invalid "cache"/],
     [{ annotations: "off" }, /Invalid "annotations"/],
     [{ additionalArgs: [1] }, /Invalid "additionalArgs"/],

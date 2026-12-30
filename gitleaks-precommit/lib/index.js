@@ -25,6 +25,8 @@ const scan = async (options = {}) => {
       result.findings,
       { mode: result.mode, engineVersion: result.engine.version, durationMs: result.durationMs, range: result.range, head: result.range && result.range.head, startedAt, finishedAt },
       { includeSecrets: options.includeSecrets, redactPercent: options.redactPercent },
+      // Like every other path option: relative to cwd; reportPaths come back absolute.
+      { cwd: options.cwd || process.cwd() },
     );
   }
   return result;

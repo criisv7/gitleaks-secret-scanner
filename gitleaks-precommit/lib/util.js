@@ -37,10 +37,104 @@ const sha256File = (file) =>
       .on("end", () => resolve(hash.digest("hex")));
   });
 
-const makeTempDir = (prefix) => fs.mkdtempSync(path.join(os.tmpdir(), `gss-${prefix}-`));
+// Temp dirs and engine processes alive right now: removed / killed if the scan is interrupted (SIGINT, SIGTERM).
+const live = { dirs: new Set(), children: new Set(), handlers: null };
+
+const rmQuiet = (dir) => {
+  try {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  } catch {} // Windows: antivirus or the indexer can hold a just-written file; never crash a scan over cleanup
+};
+
+const onSignal = (sig) => {
+  for (const c of live.children) {
+    try {
+      c.kill();
+    } catch {}
+  }
+  for (const d of live.dirs) rmQuiet(d);
+  live.dirs.clear();
+  live.children.clear();
+  untrapSignals();
+  // Re-raise for the default action, unless the host process (an API user) handles the signal itself.
+  if (process.listenerCount(sig) === 0) process.kill(process.pid, sig);
+};
+
+const trapSignals = () => {
+  if (live.handlers) return;
+  live.handlers = ["SIGINT", "SIGTERM", "SIGHUP"].map((sig) => {
+    const h = () => onSignal(sig);
+    process.once(sig, h);
+    return [sig, h];
+  });
+};
+
+function untrapSignals() {
+  if (!live.handlers) return;
+  live.handlers.forEach(([sig, h]) => process.removeListener(sig, h));
+  live.handlers = null;
+}
+
+const settle = () => {
+  if (!live.dirs.size && !live.children.size) untrapSignals();
+};
+
+const makeTempDir = (prefix) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), `gss-${prefix}-`));
+  live.dirs.add(dir);
+  trapSignals();
+  return dir;
+};
 
 const removeDir = (dir) => {
-  if (dir) fs.rmSync(dir, { recursive: true, force: true });
+  if (!dir) return;
+  rmQuiet(dir);
+  live.dirs.delete(dir);
+  settle();
+};
+
+// Kills `child` if the scan is interrupted; returns a function that stops tracking it.
+const trackChild = (child) => {
+  live.children.add(child);
+  trapSignals();
+  return () => {
+    live.children.delete(child);
+    settle();
+  };
+};
+
+// Writes via a temp file renamed over `file`: a symlink planted at `file` is replaced, never followed.
+// within: the written file must resolve (symlinked folders included) inside this folder.
+const safeWriteFile = (file, data, { within } = {}) => {
+  const abs = path.resolve(file);
+  if (within && !isWithin(within, abs)) {
+    throw new UserError(`Refusing to write ${file}: it is outside ${within}.`, "Paths in .gitleaksrc / package.json must stay inside the repository. Use a command-line flag for other locations.");
+  }
+  fs.mkdirSync(path.dirname(abs), { recursive: true });
+  if (within && !isWithin(within, abs)) throw new UserError(`Refusing to write ${file}: a symlinked folder points outside ${within}.`);
+  const tmp = `${abs}.gss-${process.pid}-${crypto.randomBytes(4).toString("hex")}.tmp`;
+  try {
+    fs.writeFileSync(tmp, data, { flag: "wx" });
+    fs.renameSync(tmp, abs);
+  } catch (err) {
+    rmQuiet(tmp);
+    throw err;
+  }
+};
+
+// Real path of `p`, or of its nearest existing folder plus the rest (a file not written yet).
+const realish = (p) => {
+  try {
+    return fs.realpathSync.native(p);
+  } catch {
+    const parent = path.dirname(p);
+    return parent === p ? p : path.join(realish(parent), path.basename(p));
+  }
+};
+
+const isWithin = (root, abs) => {
+  const rel = path.relative(realish(path.resolve(root)), realish(path.resolve(abs)));
+  return rel !== "" && rel.split(path.sep)[0] !== ".." && !path.isAbsolute(rel);
 };
 
 const toPosix = (p) => p.split(path.sep).join("/");
@@ -72,6 +166,10 @@ module.exports = {
   sha256File,
   makeTempDir,
   removeDir,
+  trackChild,
+  safeWriteFile,
+  isWithin,
+  realish,
   toPosix,
   useColor,
   paint,

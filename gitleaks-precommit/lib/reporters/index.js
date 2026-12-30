@@ -1,12 +1,11 @@
 "use strict";
 
-const fs = require("fs");
 const path = require("path");
 const { pathToFileURL } = require("url");
 
 const pkg = require("../../package.json");
 const { DEFAULT_REPORT_PATHS } = require("../constants");
-const { sha256 } = require("../util");
+const { sha256, safeWriteFile } = require("../util");
 const { renderHtml } = require("./html");
 
 // An out-of-range percentage (API callers are not validated) redacts everything.
@@ -166,29 +165,34 @@ const RENDERERS = {
 };
 
 /**
- * Writes each requested report. reports: [{ format, path? }]
+ * Writes each requested report. reports: [{ format, path?, within? }]; relative paths resolve against `cwd`.
+ * A symlink at the report path is replaced, never followed; `within` (set for paths from repository files) must contain the report.
  * @returns {string[]} written paths
  */
-const writeReports = (reports, findings, meta, secretOpts) => {
+const writeReports = (reports, findings, meta, secretOpts, { cwd } = {}) => {
   const safe = prepare(findings, secretOpts);
-  return reports.map(({ format, path: p }) => {
-    const out = p || DEFAULT_REPORT_PATHS[format];
-    fs.mkdirSync(path.dirname(path.resolve(out)), { recursive: true });
-    fs.writeFileSync(out, RENDERERS[format](safe, meta));
+  return reports.map(({ format, path: p, within }) => {
+    const rel = p || DEFAULT_REPORT_PATHS[format];
+    const out = cwd ? path.resolve(cwd, rel) : rel;
+    safeWriteFile(out, RENDERERS[format](safe, meta), { within });
     return out;
   });
 };
 
 // Escapes C0/C1 control and bidi characters, so file names, authors and rule text cannot drive a terminal or forge lines.
 const UNSAFE_RE = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g;
-const clean = (s) => String(s === undefined || s === null ? "" : s).replace(UNSAFE_RE, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+const escapeControls = (s) => String(s === undefined || s === null ? "" : s).replace(UNSAFE_RE, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+// A leading "::" would make the GitHub runner read the printed line as a workflow command (::stop-commands::, ::error::).
+const noWorkflowCommand = (s) => s.replace(/^(\s*):(?=:)/, "$1\\u003a");
+const clean = (s) => noWorkflowCommand(escapeControls(s));
 const cleanLines = (s) => String(s === undefined || s === null ? "" : s).split(/\r?\n/).map(clean).join("\n");
+const escapeLines = (s) => String(s === undefined || s === null ? "" : s).split(/\r?\n/).map(escapeControls).join("\n");
 
 // GitHub Actions workflow commands; values must escape %, CR, LF (and , : in properties). Newlines survive as %0A.
 const ghEscapeData = (s) => String(s).replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A");
 const ghEscapeProp = (s) => ghEscapeData(s).replace(/:/g, "%3A").replace(/,/g, "%2C");
 
 const githubAnnotations = (findings) =>
-  findings.map((f) => `::error file=${ghEscapeProp(cleanLines(f.File))},line=${f.StartLine},title=${ghEscapeProp(cleanLines(`Secret detected: ${f.RuleID}`))}::${ghEscapeData(cleanLines(`${f.Description} (fingerprint ${f.Fingerprint})`))}`);
+  findings.map((f) => `::error file=${ghEscapeProp(escapeLines(f.File))},line=${f.StartLine},title=${ghEscapeProp(escapeLines(`Secret detected: ${f.RuleID}`))}::${ghEscapeData(escapeLines(`${f.Description} (fingerprint ${f.Fingerprint})`))}`);
 
 module.exports = { writeReports, prepare, redactSecret, toCsv, toJunit, toSarif, toGitlab, githubAnnotations, clean, cleanLines, RENDERERS };

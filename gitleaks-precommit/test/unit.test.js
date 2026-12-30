@@ -132,7 +132,7 @@ describe("config loading", () => {
   test(".gitleaksrc reports, including 2.x htmlReport/reportFormat keys", () => {
     const dir = h.tmp("cfg3");
     h.write(dir, ".gitleaksrc", JSON.stringify({ reports: ["sarif", { format: "gitlab", path: "gl.json" }], htmlReport: "r.html", reportFormat: "csv", reportPath: "c.csv" }));
-    assert.deepEqual(loadConfig([], dir, {}).reports, [
+    assert.deepEqual(loadConfig([], dir, {}).reports.map(({ within, ...r }) => r), [
       { format: "sarif", path: undefined },
       { format: "gitlab", path: path.join(dir, "gl.json") }, // config-file paths resolve against the config folder
       { format: "html", path: path.join(dir, "r.html") },

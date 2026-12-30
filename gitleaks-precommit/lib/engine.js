@@ -5,9 +5,15 @@ const path = require("path");
 const { spawn } = require("child_process");
 
 const { SUBCOMMANDS_MIN_VERSION } = require("./constants");
-const { compareVersions, makeTempDir, removeDir } = require("./util");
+const { compareVersions, makeTempDir, removeDir, trackChild, UserError } = require("./util");
 
 const STDERR_LIMIT = 64 * 1024;
+// gitleaks colours its log lines; the codes would show up escaped in the error message.
+const ANSI_RE = /\u001b\[[0-9;]*m/g;
+
+// gitleaks rejected the scan (broken config, bad flag): a user error, not a bug in this tool.
+class EngineError extends UserError {}
+const ENGINE_HINT = "gitleaks rejected the scan: check your gitleaks config (GITLEAKS_CONFIG, -c, .gitleaks.toml) and any gitleaks flags you passed. --doctor checks the config.";
 
 const supportsSubcommands = (version) => !version || compareVersions(version, SUBCOMMANDS_MIN_VERSION) >= 0;
 
@@ -48,22 +54,24 @@ const runEngine = ({ binaryPath, version, target, cwd, configPath, passThrough =
     ];
     // Engine stdout is never shown: with -v it would print raw secrets. --verbose streams its logs (stderr).
     const child = spawn(binaryPath, args, { cwd, stdio: ["ignore", "ignore", "pipe"] });
+    const untrack = trackChild(child);
     let stderr = "";
     child.stderr.on("data", (d) => {
       if (verbose) process.stderr.write(d);
       if (stderr.length < STDERR_LIMIT) stderr += d.toString();
     });
     child.on("error", (err) => {
+      untrack();
       removeDir(reportDir);
       reject(new Error(`Could not start gitleaks (${binaryPath}): ${err.message}`));
     });
     child.on("close", (code, signal) => {
+      untrack();
       try {
-        if (code !== 0) {
-          const why = signal ? `was killed by ${signal}` : `exited with code ${code}`;
-          return reject(new Error(`gitleaks ${why}.\n${stderr.trim()}`));
-        }
-        if (!fs.existsSync(reportPath)) return reject(new Error(`gitleaks did not write a report.\n${stderr.trim()}`));
+        const log = stderr.replace(ANSI_RE, "").trim();
+        if (signal) return reject(new Error(`gitleaks was killed by ${signal}.\n${log}`));
+        if (code !== 0) return reject(new EngineError(`gitleaks exited with code ${code}.\n${log}`, ENGINE_HINT));
+        if (!fs.existsSync(reportPath)) return reject(new Error(`gitleaks did not write a report.\n${log}`));
         const raw = fs.readFileSync(reportPath, "utf8").trim();
         resolve(raw ? JSON.parse(raw) : []);
       } catch (err) {
@@ -74,4 +82,4 @@ const runEngine = ({ binaryPath, version, target, cwd, configPath, passThrough =
     });
   });
 
-module.exports = { runEngine, targetArgs, supportsSubcommands };
+module.exports = { runEngine, targetArgs, supportsSubcommands, EngineError };

@@ -107,7 +107,7 @@ The action scans the pull request (or the pushed commits, final state, see [Why 
 | `summary` | `true` | same as `fail-on-findings` |
 | `working-directory` | `.` | |
 
-Outputs: `findings` (count) and `exit-code`. Findings fail the step whenever `fail-on-findings` is `true`, even if the repository sets `"warnOnly": true` (then `exit-code` is `1` too). The action ignores `GITLEAKS_SKIP`, which is meant for git hooks; use the step's `if:` to skip a scan.
+Outputs: `findings` (count) and `exit-code`. Findings fail the step whenever `fail-on-findings` is `true`, even if the repository sets `"warnOnly": true` (then `exit-code` is `1` too). The action ignores `GITLEAKS_SKIP`, which is meant for git hooks; use the step's `if:` to skip a scan. Reports listed in the repository's `.gitleaksrc` are written as well (the action uses `--add-report`).
 
 On `pull_request_target` the workflow runs on the base branch, so check out the pull request head before the scan; the action then scans the pull request's commits (`pull_request.head.sha`). Do not run the pull request's own code in such a job, as it has access to your secrets:
 
@@ -137,7 +137,7 @@ include:
       stage: test
 ```
 
-Inputs: `stage`, `job-name`, `version`, `image` (needs Node 18+ and git, default `node:22`), `mode`, `args`, `allow-failure`. The job caches the engine between pipelines. Findings fail the job unless `allow-failure` is `true`, even if the repository sets `"warnOnly": true`.
+Inputs: `stage`, `job-name`, `version`, `image` (needs Node 18+ and git, default `node:22`), `mode`, `args`, `allow-failure`. The job installs the scanner, and keeps the engine and npm caches, in a per-job folder outside the checkout (no GitLab `cache:`), so files committed in a merge request (a planted cache, an `.npmrc`) cannot choose the code that runs. The pinned engine comes from the platform package, so it is not downloaded. Findings fail the job unless `allow-failure` is `true`, even if the repository sets `"warnOnly": true`. Reports listed in the repository's `.gitleaksrc` are written as well (the job uses `--add-report gitlab`).
 
 Or write the job yourself:
 
@@ -145,12 +145,14 @@ Or write the job yourself:
 secret-scan:
   image: node:22
   script:
-    - npx --yes gitleaks-secret-scanner@beta --diff-mode ci --gitlab-report
+    - npx --yes gitleaks-secret-scanner@beta --diff-mode ci --add-report gitlab
   artifacts:
     when: always
     reports:
       secret_detection: gl-secret-detection-report.json
 ```
+
+`npx` runs in the checkout, so a merge request's `.npmrc` applies to it. Don't point `GITLEAKS_CACHE_DIR` or `npm_config_cache` inside `$CI_PROJECT_DIR`, or cache those folders: a merge request could commit a cached engine or npx install there.
 
 ### Other CI
 
@@ -258,6 +260,7 @@ npx gitleaks-secret-scanner -b .gitleaks-baseline.json
 
 ```bash
 npx gitleaks-secret-scanner --report sarif --report html=reports/secrets.html
+npx gitleaks-secret-scanner --add-report gitlab                # plus the reports listed in .gitleaksrc
 npx gitleaks-secret-scanner -f junit -r junit.xml          # 2.x style still works
 npx gitleaks-secret-scanner --json                         # machine-readable result on stdout
 npx gitleaks-secret-scanner --format github                # ::error annotations only
@@ -273,6 +276,8 @@ npx gitleaks-secret-scanner --format github                # ::error annotations
 | `json` | `gitleaks-report.json` | scripts (gitleaks report format) |
 
 SARIF results carry `partialFingerprints` (`secret/v1`) so code scanning can match a finding across runs. GitLab vulnerability ids changed formula during the beta, so existing ids in a GitLab project differ once.
+
+`--report` replaces the `reports` listed in `.gitleaksrc` / `package.json`; `--add-report <format>[=path]` writes them too. Report paths from `.gitleaksrc` / `package.json` must stay inside the repository (exit 2 otherwise). A symlink at a report or baseline path is replaced, never followed.
 
 Reports and `--json` redact secrets. Use `--redact=<percent>` to show part of each secret, or `--include-secrets` to keep them. Console output never prints secrets.
 
@@ -297,9 +302,11 @@ Settings are read in this order, first wins: command-line flags, environment var
 }
 ```
 
-Other keys: `ignorePath`, `depth`, `base`, `head`, `includeSecrets`, `useSystemBinary`, `annotations`, and the 2.x keys `htmlReport`, `reportFormat`, `reportPath`. Unknown keys produce a warning; a value of the wrong type (for example `"warnOnly": "false"`) is an error (exit 2). `--doctor`, `--version` and `--engine-version` still run and show it as a warning.
+Other keys: `ignorePath`, `depth` (`scanDepth`, its 2.x name, still works), `includeSecrets`, `annotations`, and the 2.x keys `htmlReport`, `reportFormat`, `reportPath`. `base`, `head`, `useSystemBinary` and `binaryPath` are ignored with a warning, so repository files cannot pick the scanned range or the executable: use `--base`/`--head` (or `BASE_SHA`/`HEAD_SHA`), `--use-system-binary` (or `GITLEAKS_USE_SYSTEM_BINARY=1`) and `GITLEAKS_BINARY`. Unknown keys produce a warning; a value of the wrong type (for example `"warnOnly": "false"`) is an error (exit 2). `--doctor`, `--version` and `--engine-version` still run and show it as a warning.
 
 The gitleaks rules live in `.gitleaks.toml` (also `gitleaks.toml` or `.gitleaks/config.toml`). `npx gitleaks-secret-scanner --init` creates one in the repository root that extends the default rules, and prints its path. Flags the wrapper does not know are passed to gitleaks, for example `--enable-rule aws-access-token` or `--max-decode-depth 3`. Flags that would change what is scanned (`--source`, `--log-opts`, `--no-git`, `--staged`, `--exit-code`) are managed by the wrapper. Flags that take no value (`--warn-only`, `--json`, `--quiet`, `--no-cache`, `--force`, …) reject `--flag=value` with exit 2, so `--warn-only=false` cannot turn the option on. A short-flag cluster that contains `-s` (`-vs DIR`) or hides a wrapper flag that takes a value (`-vc file`) is an error too.
+
+Config is read only from the repository root (or `-c`). A `.gitleaksrc`, `.gitleaks.toml` or `package.json` `"gitleaks-secret-scanner"` block in a sub-folder (2.x read the current folder) is ignored with a warning: move it to the root, or pass `-c sub/.gitleaks.toml`. An unparsable `.gitleaksrc` is skipped with a warning.
 
 A relative `GITLEAKS_CONFIG` path, and a relative `[extend] path` inside the config, resolve from the repository root in every mode, so `staged`, `ci`, `files` and `--doctor` load the same rules.
 
@@ -307,6 +314,7 @@ A relative `GITLEAKS_CONFIG` path, and a relative `[extend] path` inside the con
 |---|---|
 | `GITLEAKS_VERSION` | engine version, or `latest` |
 | `GITLEAKS_BINARY` | use this gitleaks binary |
+| `GITLEAKS_USE_SYSTEM_BINARY=1` | same as `--use-system-binary` |
 | `GITLEAKS_DIFF_MODE` | default scan mode |
 | `GITLEAKS_CACHE_DIR` | engine cache (default `~/.gitleaks-cache`) |
 | `GITLEAKS_DOWNLOAD_BASE_URL` | mirror of the gitleaks GitHub releases |
@@ -322,8 +330,8 @@ A relative `GITLEAKS_CONFIG` path, and a relative `[extend] path` inside the con
 
 Each release pins a gitleaks version (8.30.1 for 3.0.0-beta.1) and bundles its SHA-256 checksums. The engine is found in this order:
 
-1. `GITLEAKS_BINARY` (a `binaryPath` in `.gitleaksrc`/`package.json` is ignored: repository files cannot choose the executable), or gitleaks on `PATH` with `--use-system-binary`
-2. the `@gitleaks-secret-scanner/<platform>-<arch>` package that npm installs as an optional dependency (macOS, Linux and Windows on x64 and arm64, plus 32-bit Linux/Windows and Linux armv7)
+1. `GITLEAKS_BINARY` (a `binaryPath` in `.gitleaksrc`/`package.json` is ignored: repository files cannot choose the executable), or gitleaks on `PATH` with `--use-system-binary` or `GITLEAKS_USE_SYSTEM_BINARY=1` (`useSystemBinary` in repository files is ignored too)
+2. the `@gitleaks-secret-scanner/<platform>-<arch>` package that npm installs as an optional dependency (macOS, Linux and Windows on x64 and arm64, plus 32-bit Linux/Windows and Linux armv7). Linux armv6 (Raspberry Pi Zero/1) has no platform package, because the `linux-arm` package carries armv7: its armv6 engine is downloaded and checked against a bundled checksum
 3. `~/.gitleaks-cache/v<version>/`, re-hashed on every use (about 20 ms)
 4. a download from the gitleaks GitHub releases, checked against the bundled checksum
 
@@ -379,11 +387,12 @@ const result = await scan({ mode: "ci", base: "origin/main", reports: [{ format:
 console.log(result.findings.length, result.suppressed, result.engine.version);
 ```
 
-`scan()` returns findings with secrets intact; reports are redacted unless `includeSecrets` is set. Also exported: `writeReports`, `writeBaseline`, `redactFindings`, `resolveEngine`, `detectCi`. TypeScript types are included. Requiring the package has no side effects.
+`scan()` returns findings with secrets intact; reports are redacted unless `includeSecrets` is set. Relative report paths resolve against `cwd`, and the returned `reportPaths` are absolute. Also exported: `writeReports`, `writeBaseline`, `redactFindings`, `resolveEngine`, `detectCi`. TypeScript types are included. Requiring the package has no side effects.
 
 ## Troubleshooting
 
-- **Start with `npx gitleaks-secret-scanner --doctor`.** It checks Node, git, the engine and its checksum, the cache, your config (by running gitleaks on it), hooks, CI detection and proxy settings.
+- **Start with `npx gitleaks-secret-scanner --doctor`.** It checks Node, git, the engine and its checksum, the cache, your config (by running gitleaks on it, including a `GITLEAKS_CONFIG` / `GITLEAKS_CONFIG_TOML` file), hooks, CI detection and proxy settings.
+- **An engine error (exit 2):** a broken config or an engine flag without its value prints the engine's message and a hint about the config or flag to fix.
 - **"No base commit" in CI:** pass `--base`, or check out with more history (`fetch-depth: 0`).
 - **Behind a proxy or offline:** set `HTTPS_PROXY`, use a mirror with `GITLEAKS_DOWNLOAD_BASE_URL`, or point `GITLEAKS_BINARY` at a gitleaks you installed.
 - **Hook does nothing in a GUI client:** see [GUI git clients](#gui-git-clients).

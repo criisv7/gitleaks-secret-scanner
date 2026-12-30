@@ -25,7 +25,7 @@ export interface Finding {
 
 export interface ReportSpec {
   format: ReportFormat;
-  /** Defaults to gitleaks-report.<ext> (gl-secret-detection-report.json for gitlab). */
+  /** Defaults to gitleaks-report.<ext> (gl-secret-detection-report.json for gitlab). scan() resolves a relative path against `cwd`; a symlink at the path is replaced, not followed. */
   path?: string;
 }
 
@@ -86,6 +86,7 @@ export interface ScanResult {
   /** source: "platform package" | "cache" | "cache (unverified)" (GITLEAKS_SKIP_CHECKSUM=1 install) | "download" | "custom binary" | "system PATH". */
   engine: { version: string | null; binaryPath: string; source: string };
   durationMs: number;
+  /** Absolute paths of the reports scan() wrote. */
   reportPaths?: string[];
 }
 
@@ -107,6 +108,6 @@ export function writeReports(
 export function writeBaseline(findings: Finding[], baselinePath: string, meta?: Record<string, unknown>): void;
 export function redactFindings(findings: Finding[], options?: { includeSecrets?: boolean; redactPercent?: number }): Finding[];
 export function resolveEngine(options?: { version?: string; binaryPath?: string; useSystemBinary?: boolean; log?: (m: string) => void }): Promise<{ binaryPath: string; version: string | null; source: string }>;
-export function detectCi(options?: { base?: string; head?: string }, env?: NodeJS.ProcessEnv): CiRange;
+export function detectCi(options?: { base?: string; head?: string }, env?: Record<string, string | undefined>): CiRange;
 export const DEFAULT_GITLEAKS_VERSION: string;
 export const version: string;

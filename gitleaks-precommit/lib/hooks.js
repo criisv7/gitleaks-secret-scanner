@@ -60,6 +60,41 @@ const installedHuskyVersion = (projectDir) => {
 
 const huskyBin = (projectDir) => path.join(projectDir, "node_modules", ".bin", process.platform === "win32" ? "husky.cmd" : "husky");
 
+// Runs `husky [dir]` from `cwd`. Through husky's JS entry with this node when its package names one: no shell, so
+// paths with spaces work on Windows (husky.cmd needs cmd.exe, which splits unquoted paths).
+const runHusky = (projectDir, args, cwd) => {
+  const pkgDir = path.join(projectDir, "node_modules", "husky");
+  let entry = null;
+  try {
+    const { bin } = JSON.parse(fs.readFileSync(path.join(pkgDir, "package.json"), "utf8"));
+    const rel = typeof bin === "string" ? bin : bin && bin.husky;
+    if (rel && fs.existsSync(path.join(pkgDir, rel))) entry = path.join(pkgDir, rel);
+  } catch {}
+  if (entry) return execFileSync(process.execPath, [entry, ...args], { cwd, stdio: "pipe" });
+  if (process.platform !== "win32") return execFileSync(huskyBin(projectDir), args, { cwd, stdio: "pipe" });
+  // cmd.exe fallback: quote the program and each argument (assertQuotable keeps quotes out of them).
+  return execFileSync(`"${huskyBin(projectDir)}"`, args.map((a) => `"${a}"`), { cwd, stdio: "pipe", shell: true });
+};
+
+// A 2.x hook: the scanner line without this version's marker block (and 2.x's comment above it).
+const LEGACY_LINE_RE = /^\s*(npx\s+)?gitleaks-secret-scanner\b.*$/;
+const LEGACY_COMMENT_RE = /^\s*#\s*Gitleaks secret scanning\s*$/i;
+
+// Rewrites a 2.x hook's scanner line as this version's block (npx guard included), keeping its command and the rest.
+const upgradeLegacyHook = (file, command, cdPath) => {
+  if (!fs.existsSync(file)) return null;
+  const content = fs.readFileSync(file, "utf8");
+  if (content.includes(HOOK_MARKER)) return null;
+  const lines = content.split("\n");
+  const legacy = lines.filter((l) => LEGACY_LINE_RE.test(l));
+  if (!legacy.length) return null;
+  const rest = lines.filter((l) => !LEGACY_LINE_RE.test(l) && !LEGACY_COMMENT_RE.test(l)).join("\n");
+  const next = `${rest.replace(/\n+$/, "\n")}${hookBlock(command || legacy[0].trim(), cdPath)}`;
+  fs.writeFileSync(file, next, { mode: 0o755 });
+  fs.chmodSync(file, 0o755);
+  return "replaced";
+};
+
 const writeHookFile = (file, block, { shebang, replace = false }) => {
   if (fs.existsSync(file)) {
     const content = fs.readFileSync(file, "utf8");
@@ -85,7 +120,7 @@ const writeHookFile = (file, block, { shebang, replace = false }) => {
  * Sets up husky (v9+) and adds the scanner to a husky hook.
  * Works when package.json lives in a sub-folder of the git repository (monorepos).
  */
-const setupHusky = ({ hook = "pre-commit", command, cwd = process.cwd(), log = console.log, install = true } = {}) => {
+const setupHusky = ({ hook = "pre-commit", command, cwd = process.cwd(), log = console.log, install = true, force = false } = {}) => {
   const root = G.repoRoot(cwd);
   const projectDir = path.resolve(cwd);
   const pkgPath = path.join(projectDir, "package.json");
@@ -112,7 +147,7 @@ const setupHusky = ({ hook = "pre-commit", command, cwd = process.cwd(), log = c
   const relRoot = relProject ? toPosix(path.relative(projectDir, root)) : "";
 
   // `husky [dir]` must run from the repository root; it sets core.hooksPath.
-  execFileSync(huskyBin(projectDir), relProject ? [huskyDir] : [], { cwd: root, stdio: "pipe", shell: process.platform === "win32" });
+  runHusky(projectDir, relProject ? [huskyDir] : [], root);
 
   const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
   // Quoted: npm runs scripts with sh (POSIX) or cmd.exe (Windows), and both split unquoted paths on spaces.
@@ -125,7 +160,9 @@ const setupHusky = ({ hook = "pre-commit", command, cwd = process.cwd(), log = c
   }
 
   const hookFile = path.join(projectDir, ".husky", hook);
-  const status = writeHookFile(hookFile, hookBlock(command || defaultCommand(hook), relProject || null), { shebang: false });
+  const status =
+    upgradeLegacyHook(hookFile, command, relProject || null) ||
+    writeHookFile(hookFile, hookBlock(command || defaultCommand(hook), relProject || null), { shebang: false, replace: force });
   log(`${status === "unchanged" ? "Already configured" : status === "created" ? "Created" : "Updated"}: ${toPosix(path.relative(projectDir, hookFile))} (husky ${version})`);
   return { hookFile, status, huskyVersion: version };
 };

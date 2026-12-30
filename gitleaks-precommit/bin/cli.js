@@ -120,7 +120,7 @@ const runScan = async (config) => {
   } else if (!config.quiet || result.findings.length) {
     printFindings(result);
   }
-  if (!config.quiet && !machine) written.forEach((p) => process.stderr.write(`${err.dim(`Report written: ${p}`)}\n`));
+  if (!config.quiet && !machine) written.forEach((p) => process.stderr.write(`${err.dim(`Report written: ${clean(p)}`)}\n`));
   if (annotate && result.findings.length) process.stdout.write(`${githubAnnotations(result.findings).join("\n")}\n`);
   if (result.findings.length && config.warnOnly) {
     process.stderr.write(err.yellow("--warn-only: exiting 0 despite findings.\n"));
@@ -131,7 +131,8 @@ const runScan = async (config) => {
 
 const main = async () => {
   const config = loadConfig(process.argv.slice(2), configRoot());
-  config.warnings.forEach((w) => process.stderr.write(err.yellow(`⚠️  ${w}\n`)));
+  // Warnings quote repository files (key names, values): never print them raw.
+  config.warnings.forEach((w) => process.stderr.write(err.yellow(`⚠️  ${clean(w)}\n`)));
   const log = (m) => console.log(m);
   switch (config.commands[0]) {
     case "help":
@@ -145,6 +146,13 @@ const main = async () => {
       console.log(`gitleaks engine ${await cmd.engineVersionOffline(config)}`);
       return EXIT.CLEAN;
     case "agent-hook": {
+      // Exit 1 is a non-blocking error for Claude Code: anything that escapes must block the edit (exit 2).
+      const failClosed = (e) => {
+        process.stderr.write(`gitleaks-secret-scanner could not scan this edit, so it was blocked: ${cleanLines(e && e.message)}\n`);
+        process.exit(EXIT.ERROR);
+      };
+      process.on("uncaughtException", failClosed);
+      process.on("unhandledRejection", failClosed);
       const res = await runAgentHook(await readStdin(null), {
         version: config.version,
         binaryPath: config.binaryPath,
@@ -167,7 +175,7 @@ const main = async () => {
       cmd.init({ force: config.force });
       return EXIT.CLEAN;
     case "setup-husky":
-      hooks.setupHusky({ hook: config.hook, command: config.command, log });
+      hooks.setupHusky({ hook: config.hook, command: config.command, force: config.force, log });
       return EXIT.CLEAN;
     case "setup-git-hook":
       hooks.setupGitHook({ hook: config.hook, command: config.command, force: config.force, log });

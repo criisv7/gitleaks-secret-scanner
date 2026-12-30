@@ -14,17 +14,27 @@ const pkg = require("../package.json");
 
 const CONFIG_CANDIDATES = [".gitleaks.toml", "gitleaks.toml", ".gitleaks/config.toml"];
 const DEFAULT_CONFIG = "[extend]\nuseDefault = true\n";
+// Errors from an exclusive create whose target (or a folder on its way) already exists.
+const CLASH_CODES = ["EEXIST", "ENOTDIR", "EISDIR"];
 
 // Reads a finding's source line from its commit (real or virtual) to verify columns.
+// prefetch(raws) loads every blob those findings need with one git process instead of one per finding.
 const lineReader = (root) => {
   const blobs = new Map();
-  return (f) => {
-    if (!f.Commit || !f.File || !(f.StartLine >= 1)) return null;
+  const usable = (f) => f.Commit && f.File && f.StartLine >= 1;
+  const read = (f) => {
+    if (!usable(f)) return null;
     const key = `${f.Commit}:${f.File}`;
     if (!blobs.has(key)) blobs.set(key, G.blobLines(f.Commit, f.File, root));
     const lines = blobs.get(key);
     return (lines && lines[f.StartLine - 1]) || null;
   };
+  read.prefetch = (raws) => {
+    const pairs = new Map();
+    for (const f of raws) if (usable(f) && !blobs.has(`${f.Commit}:${f.File}`)) pairs.set(`${f.Commit}:${f.File}`, { rev: f.Commit, file: f.File });
+    if (pairs.size) for (const [k, v] of G.blobsLines([...pairs.values()], root)) blobs.set(k, v);
+  };
+  return read;
 };
 
 // Relative paths are relative to cwd (config files already resolve theirs against their own folder).
@@ -120,6 +130,7 @@ const scanVirtualCommit = async (ctx, tree) => {
   const commit = G.commitTree(tree, parent, ctx.root);
   const logOpts = parent ? `${G.revParse(parent, ctx.root)}..${commit}` : commit;
   const raw = await ctx.run(ctx.gitTarget(logOpts), ctx.root);
+  ctx.lineOf.prefetch(raw);
   // The engine diffs with rename detection: a renamed file scans clean, so its add key must not be cached.
   if (ctx.cache && raw.length === 0 && !G.hasRenames(parentTree, tree, ctx.root)) ctx.cache.add(keys);
   return { findings: F.normalize(raw, { stripCommit: true, pathPrefix: ctx.root, lineOf: ctx.lineOf }) };
@@ -160,7 +171,7 @@ const scanFiles = async (ctx) => {
       ctx.log(`Skipping ${f}: not a file.`);
       continue;
     }
-    entries.push({ abs, content: fs.readFileSync(abs) });
+    entries.push({ abs, src: abs }); // copied when written: never all in memory at once
   }
   for (const v of contents) entries.push({ abs: path.resolve(base, v.path), content: Buffer.from(v.content) });
   if (entries.length === 0) {
@@ -175,44 +186,63 @@ const scanFiles = async (ctx) => {
   }
   for (const e of entries) e.display = e.outside && entries.some((o) => o !== e && o.rel === e.rel && o.abs !== e.abs) ? toPosix(e.abs) : e.rel;
   ctx.log(`Scanning ${entries.length} file(s)...`);
-  const write = (batch, dir) =>
+  const write = (batch, dir, clash) =>
     batch.forEach((e) => {
       const target = path.join(dir, e.path);
-      fs.mkdirSync(path.dirname(target), { recursive: true });
-      fs.writeFileSync(target, e.content);
+      try {
+        fs.mkdirSync(path.dirname(target), { recursive: true });
+        if (e.src) fs.copyFileSync(e.src, target, fs.constants.COPYFILE_EXCL);
+        else fs.writeFileSync(target, e.content, { flag: "wx" });
+      } catch (err) {
+        if (!CLASH_CODES.includes(err.code)) throw err;
+        clash(e);
+      }
     });
   return { findings: await scanLayouts(ctx, entries, write) };
 };
 
-// Case- and Unicode-normalisation-insensitive key: such paths are one file on macOS and Windows.
-const caseKey = (p) => p.normalize("NFC").toLowerCase();
+// Case-, compatibility- and Unicode-normalisation-insensitive key: such paths can be one file on macOS and Windows.
+// Upper- then lower-casing also folds what toLowerCase alone does not (ſ/s, ς/σ, ß/ss); the writers catch the rest.
+const caseKey = (p) => p.normalize("NFKC").toUpperCase().toLowerCase().normalize("NFKC");
 
 // Scans entries ({ rel, display, outside? }) in temp dirs where no two paths collide, mapping findings back to display paths.
 // gitleaks loads <scan root>/.gitleaksignore itself, so a scanned file of that name is written under another name.
-// write(batch, dir) writes each entry at its `path` and returns false when there is nothing to scan.
+// write(batch, dir, clash) writes each entry at its `path` exclusively, calls clash(entry) for one whose target already
+// exists (the filesystem folded two names into one; it is scanned in a later folder), and returns false when there is nothing to scan.
 const scanLayouts = async (ctx, entries, write) => {
   const findings = [];
-  const laid = entries.map((e) => ({ ...e, path: caseKey(e.rel) === ".gitleaksignore" ? `${e.rel}.gss-scanned` : e.rel }));
-  for (const batch of layoutBatches(laid)) {
-    const dir = makeTempDir("scan");
-    try {
-      if ((await write([...batch.values()], dir)) === false) continue;
-      const raw = await ctx.run({ type: "dir", path: "." }, dir);
-      const hits = [];
-      const rename = (file) => {
-        const e = batch.get(caseKey(file));
-        hits.push(e);
-        return e ? e.display : file;
-      };
-      F.normalize(raw, { pathPrefix: dir, rename }).forEach((f, i) => {
-        if (hits[i] && hits[i].outside) ctx.outside.add(f);
-        findings.push(f);
-      });
-    } finally {
-      removeDir(dir);
-    }
+  let pending = entries.map((e) => ({ ...e, path: caseKey(e.rel) === ".gitleaksignore" ? `${e.rel}.gss-scanned` : e.rel }));
+  while (pending.length) {
+    const deferred = [];
+    for (const batch of layoutBatches(pending)) await scanBatch(ctx, batch, write, deferred, findings);
+    if (deferred.length === pending.length) throw new Error(`Could not lay out ${deferred.length} file(s) for scanning: ${deferred.map((e) => e.rel).join(", ")}`);
+    pending = deferred;
   }
   return findings;
+};
+
+const scanBatch = async (ctx, batch, write, deferred, findings) => {
+  const dir = makeTempDir("scan");
+  try {
+    const clash = (e) => {
+      batch.delete(caseKey(e.path));
+      deferred.push(e);
+    };
+    if ((await write([...batch.values()], dir, clash)) === false) return;
+    const raw = await ctx.run({ type: "dir", path: "." }, dir);
+    const hits = [];
+    const rename = (file) => {
+      const e = batch.get(caseKey(file));
+      hits.push(e);
+      return e ? e.display : file;
+    };
+    F.normalize(raw, { pathPrefix: dir, rename }).forEach((f, i) => {
+      if (hits[i] && hits[i].outside) ctx.outside.add(f);
+      findings.push(f);
+    });
+  } finally {
+    removeDir(dir);
+  }
 };
 
 // Splits entries into temp-dir layouts where no two paths collide (case-insensitively, or as file vs folder).
@@ -320,12 +350,18 @@ const scanCi = async (ctx) => {
 
   // Paths differing only in case are separate files in git but one file on macOS/Windows: scan them in separate batches.
   const entries = files.map((f) => ({ rel: f, display: f }));
-  const write = (batch, dir) => {
-    const as = new Map(batch.map((e) => [e.rel, e.path]));
-    return G.writeBlobsAt(head, [...as.keys()], dir, ctx.root, (f) => as.get(f)).length > 0;
+  const write = (batch, dir, clash) => {
+    const as = new Map(batch.map((e) => [e.rel, e]));
+    return G.writeBlobsAt(head, [...as.keys()], dir, ctx.root, (f) => as.get(f).path, (f) => clash(as.get(f))).length > 0;
   };
-  const findings = (await scanLayouts(ctx, entries, write)).map((f) => {
-    const who = G.blame(head, f.File, f.StartLine, ctx.root);
+  const found = await scanLayouts(ctx, entries, write);
+  // One git blame per file, not per finding.
+  const blames = new Map();
+  for (const f of found) blames.set(f.File, [...(blames.get(f.File) || []), f.StartLine]);
+  for (const [file, lines] of blames) blames.set(file, G.blameLines(head, file, lines, ctx.root));
+  const findings = found.map((f) => {
+    const byLine = blames.get(f.File);
+    const who = byLine ? byLine.get(f.StartLine) : G.blame(head, f.File, f.StartLine, ctx.root);
     return who ? { ...f, ...Object.fromEntries(Object.entries(who).filter(([, v]) => v)) } : f;
   });
   return { findings, range };
@@ -362,18 +398,18 @@ const withMerges = (ctx, logOpts) => {
 // A conflict resolution that keeps a side-branch secret shows it again in the merge's remerge diff: report it once.
 const dropMergeRepeats = (ctx, raw) => {
   const key = (f) => `${f.File}\u0000${f.RuleID}\u0000${f.Secret}`;
-  const merge = new Map();
+  const merge = G.mergeMap([...new Set(raw.map((f) => f.Commit).filter(Boolean))], ctx.root);
   const isMerge = (c) => (merge.has(c) ? merge.get(c) : merge.set(c, G.isMerge(c, ctx.root)).get(c));
   const plain = new Set(raw.filter((f) => f.Commit && !isMerge(f.Commit)).map(key));
   return raw.filter((f) => !(f.Commit && isMerge(f.Commit) && plain.has(key(f))));
 };
 
 // remerge diffs of conflicted files carry a header that makes gitleaks report "b/<path>".
-const normalizeCommits = (ctx, raw) =>
-  F.normalize(
-    dropMergeRepeats(ctx, raw.map((f) => (/^b\//.test(f.File || "") && f.Commit && !G.hasPath(f.Commit, f.File, ctx.root) && G.hasPath(f.Commit, f.File.slice(2), ctx.root) ? { ...f, File: f.File.slice(2) } : f))),
-    { pathPrefix: ctx.root, lineOf: ctx.lineOf },
-  );
+const normalizeCommits = (ctx, raw) => {
+  const kept = dropMergeRepeats(ctx, raw.map((f) => (/^b\//.test(f.File || "") && f.Commit && !G.hasPath(f.Commit, f.File, ctx.root) && G.hasPath(f.Commit, f.File.slice(2), ctx.root) ? { ...f, File: f.File.slice(2) } : f)));
+  ctx.lineOf.prefetch(kept);
+  return F.normalize(kept, { pathPrefix: ctx.root, lineOf: ctx.lineOf });
+};
 
 // Parses git's pre-push stdin: "<local ref> <local sha> <remote ref> <remote sha>".
 const parsePushRefs = (text) =>
@@ -494,4 +530,4 @@ const scan = async (opts = {}) => {
   };
 };
 
-module.exports = { scan, parsePushRefs, pushRanges, findConfig };
+module.exports = { scan, parsePushRefs, pushRanges, findConfig, dirConfigText, portableConfig };

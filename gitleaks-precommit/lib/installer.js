@@ -11,10 +11,14 @@ const { compareVersions, isValidVersion, normalizeVersion, sha256, sha256File, U
 
 const MARKER = ".gss-verified.json";
 
-const assetName = (version, platform = process.platform, arch = process.arch) => {
+// ARM version Node was built for ("6" on a Raspberry Pi Zero/1); an armv7 engine dies there with SIGILL.
+const armVersion = () => Number((process.config && process.config.variables && process.config.variables.arm_version) || 7);
+const isArmv6 = (arch = process.arch, armv = armVersion()) => arch === "arm" && armv <= 6;
+
+const assetName = (version, platform = process.platform, arch = process.arch, armv = armVersion()) => {
   const osName = { darwin: "darwin", linux: "linux", win32: "windows" }[platform];
   if (!osName) throw new UserError(`Unsupported platform: ${platform}`, "Set GITLEAKS_BINARY to a gitleaks binary you installed yourself.");
-  const archName = { x64: "x64", arm64: "arm64", arm: "armv7", ia32: "x32" }[arch];
+  const archName = { x64: "x64", arm64: "arm64", arm: isArmv6(arch, armv) ? "armv6" : "armv7", ia32: "x32" }[arch];
   if (!archName) throw new UserError(`Unsupported architecture: ${arch}`, "Set GITLEAKS_BINARY to a gitleaks binary you installed yourself.");
   return `gitleaks_${version}_${osName}_${archName}.${osName === "windows" ? "zip" : "tar.gz"}`;
 };
@@ -94,7 +98,9 @@ const readMarker = (dir) => {
 const verifiedCachedBinary = async (version) => {
   const dir = versionDir(version);
   const bin = path.join(dir, C.binaryName());
-  const marker = readMarker(dir);
+  let marker = readMarker(dir);
+  // A 2.x cache has no marker: a binary matching the bundled SHA-256 is verified anyway, so adopt it (offline upgrades).
+  if (!marker && fs.existsSync(bin)) marker = await adoptLegacyBinary(version, dir, bin);
   if (!marker || !fs.existsSync(bin)) return { bin, ok: false, reason: marker ? "binary missing" : "not verified by 3.x" };
   const actual = await sha256File(bin);
   if (actual !== marker.binarySha256) return { bin, ok: false, reason: "binary hash changed since install" };
@@ -106,6 +112,17 @@ const verifiedCachedBinary = async (version) => {
       : { bin, ok: false, reason: "installed with GITLEAKS_SKIP_CHECKSUM=1, never verified" };
   }
   return { bin, ok: true, marker, unverified: false };
+};
+
+// Writes the marker for a marker-less cached binary that hashes to the bundled value; null otherwise.
+const adoptLegacyBinary = async (version, dir, bin) => {
+  const known = knownBinarySha(version);
+  if (!known || (await sha256File(bin)) !== known) return null;
+  const marker = { version, asset: assetName(version), binarySha256: known, verifiedAt: new Date().toISOString(), adopted: true };
+  try {
+    fs.writeFileSync(path.join(dir, MARKER), JSON.stringify(marker, null, 2));
+  } catch {} // read-only cache: still verified for this run
+  return marker;
 };
 
 // Removes `dir` if the process is interrupted, then re-raises the signal.
@@ -290,6 +307,7 @@ const resolveVersion = async (requested, log = () => {}) => {
 // Binary from the optional @gitleaks-secret-scanner/<platform>-<arch> package, trusted only if it
 // hashes to the value embedded in this package for that engine version.
 const platformPackageBinary = async (version, log) => {
+  if (isArmv6()) return null; // the linux-arm package carries the armv7 binary
   const expected = knownBinarySha(version);
   if (!expected) return null;
   let manifest;
@@ -352,6 +370,7 @@ const cachedVersionSize = (version) => {
 
 module.exports = {
   assetName,
+  isArmv6,
   parseChecksums,
   resolveVersion,
   resolveEngine,

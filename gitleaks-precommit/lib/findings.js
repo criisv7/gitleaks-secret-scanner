@@ -3,7 +3,7 @@
 const fs = require("fs");
 const path = require("path");
 
-const { sha256, toPosix, UserError } = require("./util");
+const { sha256, toPosix, safeWriteFile, UserError } = require("./util");
 
 const COMMIT_RE = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i;
 
@@ -117,8 +117,7 @@ const writeBaseline = (findings, baselinePath, meta) => {
     ...meta,
     findings: findings.map(toBaselineEntry),
   };
-  fs.mkdirSync(path.dirname(path.resolve(baselinePath)), { recursive: true });
-  fs.writeFileSync(baselinePath, JSON.stringify(doc, null, 2) + "\n");
+  safeWriteFile(baselinePath, JSON.stringify(doc, null, 2) + "\n");
 };
 
 const dedupe = (findings) => {

@@ -79,9 +79,9 @@ test("boolean inputs are strict: unknown values fail the step instead of failing
 });
 
 test("sarif/html: false, no, off, 0 and empty disable the report; on/yes/1 use the default name", () => {
-  for (const v of ["false", "no", "off", "0", "NO", ""]) assert.deepEqual(action.buildArgs({ INPUT_SARIF: v, INPUT_HTML: v }, "r"), ["--diff-mode", "ci", "--report", "json=r"], v);
-  for (const v of ["on", "yes", "1", "TRUE"]) assert.deepEqual(action.buildArgs({ INPUT_SARIF: v }, "r").slice(-2), ["--report", "sarif=gitleaks-report.sarif"], v);
-  assert.deepEqual(action.buildArgs({ INPUT_HTML: "out/r.html" }, "r").slice(-2), ["--report", "html=out/r.html"]);
+  for (const v of ["false", "no", "off", "0", "NO", ""]) assert.deepEqual(action.buildArgs({ INPUT_SARIF: v, INPUT_HTML: v }, "r"), ["--diff-mode", "ci", "--add-report", "json=r"], v);
+  for (const v of ["on", "yes", "1", "TRUE"]) assert.deepEqual(action.buildArgs({ INPUT_SARIF: v }, "r").slice(-2), ["--add-report", "sarif=gitleaks-report.sarif"], v);
+  assert.deepEqual(action.buildArgs({ INPUT_HTML: "out/r.html" }, "r").slice(-2), ["--add-report", "html=out/r.html"]);
 });
 
 test("job summary: file names cannot close the code span or inject Markdown/HTML", () => {

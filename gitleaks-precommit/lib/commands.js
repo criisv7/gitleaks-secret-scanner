@@ -12,7 +12,7 @@ const I = require("./installer");
 const { detectCi } = require("./ci-env");
 const { envProxyFor } = require("./http");
 const { findInstalledHooks } = require("./hooks");
-const { findConfig } = require("./scanner");
+const { findConfig, dirConfigText, portableConfig } = require("./scanner");
 const { loadIgnoreEntries } = require("./findings");
 const { runEngine } = require("./engine");
 const { makeTempDir, removeDir, paint, UserError } = require("./util");
@@ -66,6 +66,7 @@ Scan scope (--diff-mode <mode>):
 
 Reports (secrets are redacted unless --include-secrets):
   --report <format>[=path]   json, csv, junit, sarif, html, gitlab; repeatable
+  --add-report <format>[=path]  like --report, but keeps the .gitleaksrc reports
   --html-report [path]       same as --report html[=path]
   --gitlab-report [path]     GitLab secret detection report (MR security widget)
   -f, --report-format <fmt>  with -r, --report-path <path> (2.x style)
@@ -106,7 +107,7 @@ Other:
 
 Environment: GITLEAKS_VERSION, GITLEAKS_BINARY, GITLEAKS_CACHE_DIR, GITLEAKS_DOWNLOAD_BASE_URL,
   GITLEAKS_HTTP_TIMEOUT_MS, GITHUB_TOKEN, HTTPS_PROXY/NO_PROXY, GITLEAKS_NO_CACHE=1,
-  GITLEAKS_SKIP=1 (skip a scan or agent hook), BASE_SHA/HEAD_SHA.
+  GITLEAKS_SKIP=1 (skip a scan or agent hook), GITLEAKS_USE_SYSTEM_BINARY=1, BASE_SHA/HEAD_SHA.
 
 Exit codes: 0 no secrets, 1 secrets found, 2 error.`);
 
@@ -278,7 +279,23 @@ const doctor = async (config, { cwd = process.cwd() } = {}) => {
         removeDir(empty);
       }
     } else if (!configPath) {
-      ok("Config", "gitleaks default rules (run --init to customise)");
+      // findConfig leaves GITLEAKS_CONFIG(_TOML) to the engine: check what scans will really load.
+      const envName = ["GITLEAKS_CONFIG", "GITLEAKS_CONFIG_TOML"].find((k) => process.env[k]);
+      if (!envName) ok("Config", "gitleaks default rules (run --init to customise)");
+      else if (engine) {
+        const empty = makeTempDir("doctor");
+        try {
+          const file = portableConfig(dirConfigText(null, root), root, empty);
+          const target = path.join(empty, "empty");
+          fs.mkdirSync(target);
+          await runEngine({ binaryPath: engine.binaryPath, version: engine.version, target: { type: "dir", path: target }, cwd: root, configPath: file });
+          ok(`Config from ${envName} is valid`, envName === "GITLEAKS_CONFIG" ? process.env.GITLEAKS_CONFIG : "inline TOML");
+        } catch (err) {
+          bad(`Config from ${envName} rejected`, err.message.split("\n").slice(0, 3).join(" "));
+        } finally {
+          removeDir(empty);
+        }
+      }
     }
     const ignores = loadIgnoreEntries(root, config.ignorePath);
     ok(".gitleaksignore", ignores.length ? `${ignores.length} fingerprint(s)` : "none");

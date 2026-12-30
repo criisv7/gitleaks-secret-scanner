@@ -64,7 +64,7 @@ flowchart TD
 Details worth knowing:
 
 - **staged/all** make a throwaway commit object that no ref points to. gitleaks then sees exactly the lines you are adding, the same way it would see a real commit. `git gc` cleans these objects up.
-- **ci** scans the final content of changed files, not every intermediate commit. A secret added and removed inside one pull request is not reported, because it never reaches the target branch. Use `history` mode for that.
+- **ci** scans the final content of changed files, not every intermediate commit, so a secret added and removed between base and head is not reported. With squash merges it never reaches the target branch; with merge commits, rebase merges and on `push` events the intermediate commits do land in the branch history, secret included. Use `history` mode (or `push` mode in a pre-push hook) when every commit must be clean.
 - The source passed to gitleaks in git modes is the absolute `.git` directory. This stops gitleaks from loading `.gitleaksignore` on its own; the wrapper applies it so the count of suppressed findings is correct.
 - gitleaks always runs with `--exit-code=0` and a JSON report. A non-zero exit therefore always means an engine error, never "leaks found".
 
@@ -88,7 +88,7 @@ Only clean results are stored, and only as hashes. Changing the config, the engi
 1. Engine findings are normalized: paths become repository-relative, and in modes that scan files (`ci`, `files`, `staged`, `all`) the fingerprint is `file:rule:line` without a commit, so it stays the same when you amend or rebase.
 2. Findings listed in `.gitleaksignore` (by fingerprint, with or without the commit prefix) are removed and counted.
 3. Findings in a baseline are removed when file, rule and the SHA-256 digest of the secret match. Line numbers are not compared, so moved code stays suppressed.
-4. Findings inside the baseline file itself are dropped.
+4. In the baseline file in use (`-b`), only findings whose digest is recorded in that baseline are dropped. A secret in any other file named `.gitleaks-baseline.json` is reported.
 5. Reports are written with secrets redacted (unless `--include-secrets`). Console output only shows rule, file, line and fingerprint.
 
 ## The agent hook
@@ -109,4 +109,4 @@ sequenceDiagram
     end
 ```
 
-Malformed input exits `1`, which Claude Code treats as a hook error that does not block the edit.
+Malformed or empty input, an unreadable write payload, and engine or config errors exit `2` too, so the edit is blocked (fail closed). `GITLEAKS_SKIP=1` skips the hook.

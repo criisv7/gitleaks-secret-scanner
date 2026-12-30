@@ -63,7 +63,8 @@ const report = (env, name, defaultFile) => {
 const buildArgs = (env, jsonReport) => {
   const mode = input(env, "mode", "ci");
   if (!MODES.includes(mode)) throw new Error(`Unknown mode "${mode}". Use one of: ${MODES.join(", ")}.`);
-  const args = ["--diff-mode", mode, "--report", `json=${jsonReport}`];
+  // --add-report keeps the reports a repository lists in .gitleaksrc / package.json (--report would replace them).
+  const args = ["--diff-mode", mode, "--add-report", `json=${jsonReport}`];
   const version = input(env, "gitleaks-version");
   if (version) args.push("--gitleaks-version", version);
   const config = input(env, "config");
@@ -71,9 +72,9 @@ const buildArgs = (env, jsonReport) => {
   const baseline = input(env, "baseline");
   if (baseline) args.push("--baseline-path", baseline);
   const sarif = report(env, "sarif", "gitleaks-report.sarif");
-  if (sarif) args.push("--report", `sarif=${sarif}`);
+  if (sarif) args.push("--add-report", `sarif=${sarif}`);
   const html = report(env, "html", "gitleaks-report.html");
-  if (html) args.push("--report", `html=${html}`);
+  if (html) args.push("--add-report", `html=${html}`);
   args.push(...splitArgs(input(env, "args")));
   return args;
 };

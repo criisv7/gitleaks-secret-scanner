@@ -4,7 +4,7 @@ const fs = require("fs");
 const path = require("path");
 
 const { DIFF_MODES, OUTPUT_FORMATS, REPORT_FORMATS, DEFAULT_BASELINE_PATH } = require("./constants");
-const { UserError, isValidVersion } = require("./util");
+const { UserError, isValidVersion, isWithin } = require("./util");
 
 // Wrapper commands that run instead of a scan.
 const COMMANDS = {
@@ -32,10 +32,21 @@ const ENGINE_SUBCOMMANDS = ["git", "dir", "detect", "protect", "stdin", "version
 const RESERVED_ENGINE_FLAGS = ["--source", "-s", "--log-opts", "--no-git", "--staged", "--pre-commit", "--report-template", "--exit-code"];
 
 const RC_KEYS = [
-  "version", "diffMode", "configPath", "ignorePath", "baselinePath", "depth", "reports", "htmlReport", "reportFormat", "reportPath",
+  "version", "diffMode", "configPath", "ignorePath", "baselinePath", "depth", "scanDepth", "reports", "htmlReport", "reportFormat", "reportPath",
   "includeSecrets", "redactPercent", "warnOnly", "useSystemBinary", "binaryPath", "additionalArgs", "annotations", "base", "head",
   "format", "cache",
 ];
+
+// Keys a repository file may not set: they pick the executable, or the commit range a CI scan checks.
+const RC_IGNORED = {
+  binaryPath: "repository files cannot choose the executable. Set GITLEAKS_BINARY=/path/to/gitleaks instead.",
+  useSystemBinary: "repository files cannot choose the executable. Pass --use-system-binary or set GITLEAKS_USE_SYSTEM_BINARY=1 instead.",
+  base: "a repository file cannot choose the commit range of a scan. Pass --base or set BASE_SHA instead.",
+  head: "a repository file cannot choose the commit range of a scan. Pass --head or set HEAD_SHA instead.",
+};
+
+// Config files 3.x reads only from the repository root; a copy in a sub-folder (2.x read cwd) is ignored with a warning.
+const ROOT_ONLY_FILES = [".gitleaksrc", ".gitleaks.toml", "gitleaks.toml", ".gitleaks/config.toml"];
 
 const AGENT_HOOKS = ["claude"];
 
@@ -75,7 +86,7 @@ const parseReportSpec = (spec) => {
 
 /** Splits argv into wrapper options and engine pass-through flags. */
 const parseArgs = (argv) => {
-  const cli = { reports: [], passThrough: [], commands: [], files: [] };
+  const cli = { reports: [], addReports: [], passThrough: [], commands: [], files: [] };
   const warnings = [];
   if (argv.length && ENGINE_SUBCOMMANDS.includes(argv[0])) return { cli: { ...cli, commands: ["engine"], engineArgs: argv }, warnings };
 
@@ -146,6 +157,9 @@ const parseArgs = (argv) => {
         break;
       case "--report":
         cli.reports.push(parseReportSpec(next()));
+        break;
+      case "--add-report":
+        cli.addReports.push(parseReportSpec(next()));
         break;
       case "-f":
       case "--report-format":
@@ -285,7 +299,11 @@ const parseArgs = (argv) => {
   return { cli, warnings };
 };
 
-const RESERVED_WITH_VALUE = ["--source", "-s", "--log-opts", "--report-template", "--exit-code"];
+const RESERVED_WITH_VALUE = ["--source", "-s", "--log-opts", "--report-template", "--exit-code", "--report-path", "-r", "--report-format", "-f"];
+
+// Engine report flags in additionalArgs would redirect the wrapper's own (unredacted) engine report.
+const RC_REPORT_FLAGS = ["--report-path", "-r", "--report-format", "-f"];
+const RC_REPORT_SHORT = ["-r", "-f"];
 
 // 2.x configs often carry flags 3.0 manages itself; drop them with a warning so upgrades do not block commits.
 const rcPassThrough = (args, warnings) => {
@@ -293,23 +311,35 @@ const rcPassThrough = (args, warnings) => {
   const kept = [];
   for (let i = 0; i < list.length; i++) {
     const cluster = shortCluster(list[i]);
-    const reservedShort = cluster && RESERVED_SHORT.includes(cluster.flag);
+    const reservedShort = cluster && (RESERVED_SHORT.includes(cluster.flag) || RC_REPORT_SHORT.includes(cluster.flag));
     const flag = reservedShort ? cluster.flag : list[i].split("=")[0];
     const inline = reservedShort ? cluster.value !== null : list[i].includes("=");
-    if (!RESERVED_ENGINE_FLAGS.includes(flag)) {
+    const report = RC_REPORT_FLAGS.includes(flag);
+    if (!RESERVED_ENGINE_FLAGS.includes(flag) && !report) {
       kept.push(list[i]);
       continue;
     }
     // A value-taking managed flag always owns the next element, even "--all" in "--log-opts --all".
     if (!inline && RESERVED_WITH_VALUE.includes(flag) && list[i + 1] !== undefined) i++;
-    warnings.push(`Ignoring ${flag} in additionalArgs: gitleaks-secret-scanner manages it (use --diff-mode to choose what is scanned).`);
+    warnings.push(
+      report
+        ? `Ignoring ${flag} in additionalArgs: reports are written by gitleaks-secret-scanner (redacted). Use "reports" in .gitleaksrc instead.`
+        : `Ignoring ${flag} in additionalArgs: gitleaks-secret-scanner manages it (use --diff-mode to choose what is scanned).`,
+    );
   }
   return kept;
 };
 
+// Windows editors (PowerShell 5.1, older Notepad) write a byte-order mark; npm and VS Code accept it, so do we.
+const readText = (file) => {
+  const buf = fs.readFileSync(file);
+  if (buf[0] === 0xff && buf[1] === 0xfe) return buf.toString("utf16le", 2);
+  return buf.toString("utf8").replace(/^\uFEFF/, "");
+};
+
 const readJson = (file, warnings) => {
   try {
-    return JSON.parse(fs.readFileSync(file, "utf8"));
+    return JSON.parse(readText(file));
   } catch (err) {
     warnings.push(`Could not parse ${path.basename(file)} (${err.message}); ignoring it.`);
     return null;
@@ -344,6 +374,7 @@ const RC_CHECKS = {
   ignorePath: STRING,
   baselinePath: STRING,
   depth: (v) => (Number.isInteger(v) && v > 0 ? null : "must be a positive whole number"),
+  scanDepth: (v) => (Number.isInteger(v) && v > 0 ? null : "must be a positive whole number"),
   reports: (v) => ([].concat(v).every(reportItem) ? null : 'must be a report spec ("sarif=out.sarif") or a list of them'),
   htmlReport: (v) => (typeof v === "boolean" || isStr(v) ? null : "must be true or a file path"),
   reportFormat: STRING,
@@ -369,9 +400,10 @@ const checkRc = (obj, source, warnings, lenient) => {
   const out = { ...obj };
   // null means unset (2.x wrote null defaults).
   for (const key of Object.keys(out)) if (out[key] === null) delete out[key];
-  if (out.binaryPath !== undefined) {
-    warnings.push(`Ignoring "binaryPath" in ${source}: repository files cannot choose the executable. Set GITLEAKS_BINARY=/path/to/gitleaks instead.`);
-    delete out.binaryPath;
+  for (const [key, why] of Object.entries(RC_IGNORED)) {
+    if (out[key] === undefined) continue;
+    warnings.push(`Ignoring "${key}" in ${source}: ${why}`);
+    delete out[key];
   }
   for (const [key, check] of Object.entries(RC_CHECKS)) {
     if (out[key] === undefined) continue;
@@ -381,6 +413,11 @@ const checkRc = (obj, source, warnings, lenient) => {
     if (!lenient) throw new UserError(msg, `Fix or remove "${key}" in ${source} (see README "Configuration").`);
     warnings.push(msg);
     delete out[key];
+  }
+  // 2.x name of "depth".
+  if (out.scanDepth !== undefined) {
+    if (out.depth === undefined) out.depth = out.scanDepth;
+    delete out.scanDepth;
   }
   return out;
 };
@@ -403,12 +440,39 @@ const checkVersion = (v, source) => {
   throw new UserError(`Invalid gitleaks version "${v}" from ${source}.`, 'Use a version like 8.30.1, or "latest".');
 };
 
-const rcReports = (rc, abs = (p) => p) => {
+// within: report paths from repository files must stay inside the repository (checked again when written).
+const rcReports = (rc, abs = (p) => p, within = null) => {
   const out = [];
   for (const r of [].concat(rc.reports || [])) out.push(typeof r === "string" ? parseReportSpec(r) : parseReportSpec(`${r.format}${r.path ? `=${r.path}` : ""}`));
   if (rc.htmlReport) out.push({ format: "html", path: rc.htmlReport === true ? undefined : rc.htmlReport });
   if (rc.reportFormat) out.push({ ...parseReportSpec(rc.reportFormat), path: rc.reportPath || undefined });
-  return out.map((r) => (r.path ? { ...r, path: abs(r.path) } : r));
+  return out.map((r) => {
+    const spec = r.path ? { ...r, path: abs(r.path) } : r;
+    if (within && spec.path && !isWithin(within, spec.path)) {
+      throw new UserError(`Refusing the report path "${r.path}" from .gitleaksrc/package.json: it is outside the repository.`, "Use a path inside the repository, or pass --report on the command line.");
+    }
+    return within && spec.path ? { ...spec, within } : spec;
+  });
+};
+
+// Config files in folders between cwd and the root: 2.x read them from cwd, 3.x only from the root.
+const subfolderConfigs = (root, cwd) => {
+  let rel;
+  try {
+    rel = path.relative(fs.realpathSync(root), fs.realpathSync(cwd));
+  } catch {
+    return [];
+  }
+  if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) return [];
+  const found = [];
+  const parts = rel.split(path.sep);
+  for (let n = parts.length; n > 0; n--) {
+    const dir = path.join(root, ...parts.slice(0, n));
+    for (const name of ROOT_ONLY_FILES) if (fs.existsSync(path.join(dir, name))) found.push(path.join(...parts.slice(0, n), name));
+    const pkg = path.join(dir, "package.json");
+    if (fs.existsSync(pkg) && /"gitleaks-secret-scanner"\s*:\s*\{/.test(fs.readFileSync(pkg, "utf8"))) found.push(`${path.join(...parts.slice(0, n), "package.json")} "gitleaks-secret-scanner"`);
+  }
+  return found.map((f) => f.split(path.sep).join("/"));
 };
 
 /**
@@ -416,8 +480,11 @@ const rcReports = (rc, abs = (p) => p) => {
  * @param {string[]} argv
  * @param {string} root directory holding the config files (repo root or cwd)
  */
-const loadConfig = (argv, root = process.cwd(), env = process.env) => {
+const loadConfig = (argv, root = process.cwd(), env = process.env, cwd = process.cwd()) => {
   const { cli, warnings } = parseArgs(argv);
+  for (const f of subfolderConfigs(root, cwd)) {
+    warnings.push(`Ignoring ${f}: config is read only from the repository root (${root}). Move it there, or pass it explicitly (-c for a gitleaks config).`);
+  }
   // help and the diagnostic commands must work even with a broken config (bad keys become warnings).
   const lenient = ["help", "about", "doctor", "version", "engine-version"].includes(cli.commands[0]);
   const rc = rcFrom(root, warnings, lenient);
@@ -429,6 +496,13 @@ const loadConfig = (argv, root = process.cwd(), env = process.env) => {
   const envConfig = env.GITLEAKS_CONFIG || env.GITLEAKS_CONFIG_TOML;
   if (envConfig && cli.configPath === undefined && rc.configPath !== undefined) {
     warnings.push(`Ignoring "configPath" from .gitleaksrc/package.json: ${env.GITLEAKS_CONFIG ? "GITLEAKS_CONFIG" : "GITLEAKS_CONFIG_TOML"} is set.`);
+  }
+  let repoReports = [];
+  try {
+    repoReports = cli.reports.length ? [] : rcReports(rc, abs, root);
+  } catch (e) {
+    if (!lenient) throw e;
+    warnings.push(e.message);
   }
   const config = {
     commands: cli.commands,
@@ -444,18 +518,19 @@ const loadConfig = (argv, root = process.cwd(), env = process.env) => {
       checkVersion(rc.version, ".gitleaksrc/package.json") ||
       checkVersion(tomlVersion(root), "the legacy version in .gitleaks.toml") ||
       null,
-    base: pick("base"),
-    head: pick("head"),
+    base: cli.base,
+    head: cli.head,
     depth: pick("depth"),
     configPath: envConfig && cli.configPath === undefined ? undefined : pickPath("configPath"),
     ignorePath: pickPath("ignorePath"),
     baselinePath: pickPath("baselinePath"),
     createBaseline: cli.createBaseline,
-    reports: cli.reports.length ? cli.reports : rcReports(rc, abs),
+    // --add-report (used by the GitHub Action and GitLab component) keeps the repository's own reports.
+    reports: [...(cli.reports.length ? cli.reports : repoReports), ...cli.addReports],
     includeSecrets: Boolean(pick("includeSecrets")),
     redactPercent: pick("redactPercent") === undefined ? 100 : pick("redactPercent"),
     warnOnly: Boolean(pick("warnOnly")),
-    useSystemBinary: Boolean(pick("useSystemBinary")),
+    useSystemBinary: Boolean(cli.useSystemBinary) || env.GITLEAKS_USE_SYSTEM_BINARY === "1",
     annotations: pick("annotations") !== false,
     passThrough: [...rcPassThrough(rc.additionalArgs, warnings), ...cli.passThrough],
     quiet: Boolean(cli.quiet),

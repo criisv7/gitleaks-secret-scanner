@@ -22,8 +22,8 @@ test("splitArgs handles quotes and empty strings like a shell", () => {
 
 test("buildArgs maps inputs to flags", () => {
   const env = { "INPUT_MODE": "history", "INPUT_GITLEAKS-VERSION": "8.24.0", "INPUT_SARIF": "true", "INPUT_HTML": "out/r.html", "INPUT_ARGS": "--depth 5", "INPUT_BASELINE": "b.json" };
-  assert.deepEqual(action.buildArgs(env, "/t/r.json"), ["--diff-mode", "history", "--report", "json=/t/r.json", "--gitleaks-version", "8.24.0", "--baseline-path", "b.json", "--report", "sarif=gitleaks-report.sarif", "--report", "html=out/r.html", "--depth", "5"]);
-  assert.deepEqual(action.buildArgs({ INPUT_SARIF: "false" }, "r"), ["--diff-mode", "ci", "--report", "json=r"]);
+  assert.deepEqual(action.buildArgs(env, "/t/r.json"), ["--diff-mode", "history", "--add-report", "json=/t/r.json", "--gitleaks-version", "8.24.0", "--baseline-path", "b.json", "--add-report", "sarif=gitleaks-report.sarif", "--add-report", "html=out/r.html", "--depth", "5"]);
+  assert.deepEqual(action.buildArgs({ INPUT_SARIF: "false" }, "r"), ["--diff-mode", "ci", "--add-report", "json=r"]);
   assert.throws(() => action.buildArgs({ INPUT_MODE: "everything" }, "r"), /Unknown mode/);
 });
 

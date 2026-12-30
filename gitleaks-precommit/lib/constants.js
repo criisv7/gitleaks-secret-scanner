@@ -31,6 +31,7 @@ const KNOWN_BINARY_SHA256 = {
     "gitleaks_8.30.1_darwin_x64.tar.gz": "cee01fea7173f1b779dff188e1c26ecbcb4027d394acc573b23aaf0be260e291",
     "gitleaks_8.30.1_linux_x64.tar.gz": "88f91962aa2f93ac6ab281d553b9e125f5197bbbce38f9f2437f7299c32e5509",
     "gitleaks_8.30.1_linux_arm64.tar.gz": "00e91bbe655bd7c47753e8cfe61cb76ea1a5d7e7702fe161ee40102b46b3823b",
+    "gitleaks_8.30.1_linux_armv6.tar.gz": "7376e69ccad630205bed4393e6889f07eaa569559bcd628178d0b112bc3502ab",
     "gitleaks_8.30.1_linux_armv7.tar.gz": "14d7b3e2e5e4cd8fa6b4d16a3f06146c81246394164a16b63af9f296b4678c02",
     "gitleaks_8.30.1_linux_x32.tar.gz": "436ad753b1e11071277bb3cbbe2e52774095d377bfc8fac41c3f469a812758d4",
     "gitleaks_8.30.1_windows_x64.zip": "17157e2ee8b76fc8b1d8bee607a250e34b8a8023c8bc81822d4b5ee4d78fcb7c",

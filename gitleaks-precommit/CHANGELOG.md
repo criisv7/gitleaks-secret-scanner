@@ -21,7 +21,7 @@ These fixes were planned as a 2.1.2 hotfix; they ship in 3.0.0-beta.1 instead, s
 - **Columns were off by one** after the first line of a file (gitleaks counts the newline), so SARIF regions, annotations and editor highlights pointed one character too far. Columns are now 1-based on every line, including the first added line of a change.
 
 ### Added
-- **Scan modes:** `all` (staged, unstaged and untracked, without touching the index), `push` (commits being pushed, for pre-push hooks), `history --depth <n>`, and `files` (whole files after `--`, also outside git).
+- **Scan modes:** `push` (commits being pushed, for pre-push hooks), `history --depth <n>`, and `files` (whole files after `--`, also outside git).
 - **CI auto-detection** of base and head on GitHub Actions, GitLab CI, Bitbucket Pipelines, Azure Pipelines and Jenkins; `--base`/`--head` and `BASE_SHA`/`HEAD_SHA` anywhere else. A shallow clone's missing base commit is fetched. Findings get commit, author and date from `git blame`.
 - **GitHub Action** (`uses: criisv7/gitleaks-secret-scanner@v3.0.0-beta.1`) with annotations, a job summary, SARIF/HTML reports and `findings`/`exit-code` outputs. No license key.
 - **GitLab CI/CD component** (`templates/gitleaks-secret-scanner.yml`) that publishes a Secret Detection report.
@@ -40,9 +40,13 @@ These fixes were planned as a 2.1.2 hotfix; they ship in 3.0.0-beta.1 instead, s
 - **Network:** `HTTPS_PROXY` (with credentials) and `NO_PROXY`, `GITLEAKS_DOWNLOAD_BASE_URL` mirrors, `GITLEAKS_HTTP_TIMEOUT_MS`. A stalled network can no longer hang a commit.
 - **Node.js API** without side effects on `require`, with TypeScript types: `scan`, `writeReports`, `writeBaseline`, `redactFindings`, `resolveEngine`, `detectCi`.
 - `GITLEAKS_SKIP=1` skips a scan with a warning.
+- `--add-report <format>[=path]`: like `--report`, but keeps the reports listed in `.gitleaksrc` / `package.json` instead of replacing them.
+- `GITLEAKS_USE_SYSTEM_BINARY=1` does what `--use-system-binary` does.
 - Test suite (unit, integration against the real engine, CLI and hook end-to-end, installer, action) running on Linux, macOS and Windows with Node 18, 20 and 22, plus older gitleaks engines.
 
 ### Changed
+- **`--diff-mode all` scans only the lines added** in staged, unstaged and untracked changes (without touching the index). 2.x scanned every unstaged and untracked file whole, so a secret already committed in a file you then modify elsewhere was reported; 3.0 does not report it. Use `--diff-mode files -- <paths>` to scan whole files.
+- **The GitHub Action and the GitLab component use `--add-report`**, so the reports listed in a repository's `.gitleaksrc` / `package.json` are written too (they were dropped).
 - **The engine is pinned and checksum-verified.** Each release pins a gitleaks version (8.30.1) and bundles the SHA-256 checksums of its release assets and binaries. Cached binaries are re-hashed on every use; a tampered or truncated download is refused. Other versions are checked against the release's checksums file.
 - **No install scripts and no runtime dependencies.** `postinstall`/`preuninstall` are gone, and so are axios, fs-extra, tar, unzipper and toml.
 - **Reports redact secrets by default.**
@@ -64,6 +68,20 @@ These fixes were planned as a 2.1.2 hotfix; they ship in 3.0.0-beta.1 instead, s
 - In `files` mode, outside-repo files that share a name are all scanned and shown by full path, and naming only missing files is an error (exit 2).
 - README: Bitbucket and Azure branch builds, and the first build of a Jenkins branch, need `BASE_SHA` or `--base` in `ci` mode (they stop with exit code 2 otherwise).
 - Relative paths in `.gitleaksrc` / `package.json` (`configPath`, `ignorePath`, `baselinePath`, report paths) resolve against the folder holding that file, so they work from sub-folders; CLI paths stay relative to the current folder.
+- A gitleaks error (broken config, an engine flag without its value) is reported as a config or flag problem with a hint, instead of "Unexpected error ... report it". The exit code is still 2.
+- A `.gitleaksrc` / `package.json` saved with a byte-order mark (UTF-8 or UTF-16, as PowerShell 5.1 and older Notepad write) is read instead of being skipped.
+- The 2.x `.gitleaksrc` key `scanDepth` is read as `depth`.
+- A `.gitleaksrc`, `.gitleaks.toml` or `package.json` `"gitleaks-secret-scanner"` block in a sub-folder between the current folder and the repository root is reported with a warning: 3.x reads config only from the root (2.x read the current folder).
+- `--doctor` checks the config in `GITLEAKS_CONFIG` / `GITLEAKS_CONFIG_TOML` by running gitleaks on it, instead of reporting the default rules.
+- `--setup-husky` upgrades a 2.x hook to the current block (with the `npx` PATH check), keeping its command, and `--force` rewrites the scanner's own block. It runs husky's JavaScript entry without a shell, so projects in folders with spaces work on Windows.
+- `--diff-mode all` works with `core.autocrlf=true` + `core.safecrlf=true` (it stopped with "Unexpected error" on mixed line endings).
+- Linux armv6 (Raspberry Pi Zero/1) gets the armv6 engine, verified against a bundled SHA-256, instead of the armv7 one that dies with SIGILL.
+- An engine binary cached by 2.x that matches the bundled SHA-256 is reused (and marked verified) instead of downloaded again, so offline upgrades keep working.
+- `history`, `push` and `ci` scans with many findings look up source lines, merges and blame in batches: one git process instead of two per finding.
+- `ci` mode handles changes of any size: blobs are written in bounded chunks and large ones are streamed to disk (it stopped at 1 GiB with an empty "git cat-file failed" error). `files` mode copies files instead of loading them all into memory.
+- An interrupted scan (Ctrl-C, SIGTERM, a cancelled CI job, an editor or agent timeout) removes its temporary copies of the scanned files and stops the engine. A temp folder that cannot be deleted (a Windows antivirus lock) no longer crashes the scan.
+- The Node.js API's `scan({ cwd, reports })` writes relative report paths under `cwd`, like every other path option, and returns absolute `reportPaths`.
+- `index.d.ts` no longer needs `@types/node`.
 
 ### Security
 - **A repository can no longer choose the executable.** `binaryPath` in `.gitleaksrc` / `package.json` is ignored with a warning (use `GITLEAKS_BINARY`), and a crafted `version` such as `8.30.1/../../x` can no longer point outside the cache to a binary committed in the repo.
@@ -85,6 +103,14 @@ These fixes were planned as a 2.1.2 hotfix; they ship in 3.0.0-beta.1 instead, s
 - `GITHUB_TOKEN` is only sent to `api.github.com`; HTTPS-to-HTTP redirects are refused.
 - CSV reports are safe against formula injection; the HTML report runs one hashed inline script under a strict CSP.
 - Console output never prints secrets, and the gitleaks engine's own stdout (which can contain them with `-v`) is never shown.
+- `base` and `head` in `.gitleaksrc` / `package.json` are ignored with a warning, so a pull request can no longer point `--diff-mode ci` at an empty range (`"base": "HEAD"`) and pass. Use `--base`/`--head` or `BASE_SHA`/`HEAD_SHA`.
+- `useSystemBinary` in `.gitleaksrc` / `package.json` is ignored with a warning, like `binaryPath`: under `npx` a repository could otherwise supply the `gitleaks` on `PATH`. Use `--use-system-binary` or `GITLEAKS_USE_SYSTEM_BINARY=1`.
+- Report and baseline files are written through a temporary file renamed into place, so a symlink committed at the report path is replaced, never followed. Report paths from `.gitleaksrc` / `package.json` must stay inside the repository (exit 2 otherwise).
+- `--report-path`/`-r` and `--report-format`/`-f` in `additionalArgs` are ignored with a warning: they redirected the engine's own unredacted report into the repository.
+- Config warnings and error messages escape control characters, and no printed line can start a GitHub Actions workflow command (`::stop-commands::`, `::error::`), whether it comes from a `.gitleaksrc` key or a file name.
+- `--diff-mode ci` and `files` also scan separately paths that only the filesystem folds together (`ſecrets.env` / `secrets.env`), and files are created exclusively, so one can never overwrite and hide another.
+- The AI agent hook exits 2 (blocks the edit) on any unexpected error; exit 1 would let the edit through.
+- The GitLab component installs the scanner, and keeps the engine and npm caches, in a per-job folder outside the checkout and no longer uses a GitLab `cache:`. A merge request could commit `.gitleaks-cache/v<version>/` with its own verification marker (plus a `.gitleaksrc` `version`), or an npx install under `.npm/_npx/` or an `.npmrc`, and choose the code that ran as the scanner, which then also poisoned the shared cache for other merge requests.
 
 ### Migrating from 2.x
 
@@ -101,11 +127,15 @@ Most projects only need `npm i -D gitleaks-secret-scanner@beta`. Check these:
 | Latest gitleaks by default | pinned 8.30.1 | `--gitleaks-version latest` for the newest |
 | husky v4–v8 | husky v9+ only | upgrade husky, or use `--setup-git-hook` |
 | Unknown `.gitleaksrc` keys (`verbosity`, `exclusions`, ...) ignored silently | ignored with a warning | remove them; use `.gitleaks.toml` allowlists for exclusions |
-| Hooks generated by 2.x | still work | re-run `--setup-husky` to get the `npx` PATH check |
+| Hooks generated by 2.x | still work | re-run `--setup-husky` to get the `npx` PATH check (plain `.git/hooks`: `--setup-git-hook --force`) |
+| `.gitleaksrc` / `.gitleaks.toml` next to a sub-folder `package.json`, read from the current folder | read only from the repository root; sub-folder copies are reported with a warning | move them to the root, or pass `-c sub/.gitleaks.toml` |
+| `additionalArgs` in `.gitleaksrc` were replaced by command-line arguments (had no effect) | passed to gitleaks (managed and report flags are dropped with a warning) | check that they still make sense |
+| `useSystemBinary`, `base`, `head` in `.gitleaksrc` / `package.json` | ignored with a warning | `--use-system-binary` or `GITLEAKS_USE_SYSTEM_BINARY=1`; `--base`/`--head` or `BASE_SHA`/`HEAD_SHA` |
 | `binaryPath` in `.gitleaksrc` / `package.json` | ignored with a warning | set `GITLEAKS_BINARY` |
 | Loosely typed `.gitleaksrc` values (`"true"` strings) | exit code 2 | use real JSON booleans and numbers |
+| `--diff-mode all` scanned unstaged and untracked files whole | scans only the lines added | use `--diff-mode files -- <paths>` to scan whole files |
 
-The `.gitleaksrc` keys `version`, `htmlReport`, `reportFormat` and `reportPath`, a top-level `version` in `.gitleaks.toml`, `-f`/`-r`, `--html-report`, `--select-version`, `--manage-versions` and `--clean-all` keep working.
+The `.gitleaksrc` keys `version`, `scanDepth` (now `depth`), `htmlReport`, `reportFormat` and `reportPath`, a top-level `version` in `.gitleaks.toml`, `-f`/`-r`, `--html-report`, `--select-version`, `--manage-versions` and `--clean-all` keep working.
 
 ---
 

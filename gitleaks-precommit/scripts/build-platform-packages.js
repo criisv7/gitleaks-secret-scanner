@@ -47,8 +47,9 @@ const main = async () => {
   try {
     if (arg === "--print-hashes") {
       const out = {};
-      for (const p of PLATFORMS) {
-        const asset = I.assetName(V, p.platform, p.arch);
+      // linux armv6 has no platform package (npm cannot tell it from armv7) but is downloaded and verified there.
+      for (const p of [...PLATFORMS, { platform: "linux", arch: "arm", armv: 6 }]) {
+        const asset = I.assetName(V, p.platform, p.arch, p.armv || 7);
         const bin = extractEntry(await ensureArchive(asset, dl), p.platform === "win32" ? "gitleaks.exe" : "gitleaks");
         out[asset] = sha256(bin);
       }
@@ -59,7 +60,7 @@ const main = async () => {
     const outDir = path.resolve(arg || path.join(__dirname, "..", "dist", "platform"));
     fs.rmSync(outDir, { recursive: true, force: true });
     for (const p of PLATFORMS) {
-      const asset = I.assetName(V, p.platform, p.arch);
+      const asset = I.assetName(V, p.platform, p.arch, 7);
       const archive = await ensureArchive(asset, dl);
       const binName = p.platform === "win32" ? "gitleaks.exe" : "gitleaks";
       const binary = extractEntry(archive, binName);
