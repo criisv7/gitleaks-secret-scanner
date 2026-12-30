@@ -117,6 +117,27 @@ describe("installing the engine", () => {
     });
   });
 
+  test("replacing a cached version whose old binary is still in use never leaves a half-deleted install", async () => {
+    await freshCache(async () => {
+      const { binaryPath } = await I.resolveEngine({});
+      fs.appendFileSync(binaryPath, "evil");
+      const rmSync = fs.rmSync;
+      fs.rmSync = (p, o) => {
+        if (String(p).endsWith("-old")) throw Object.assign(new Error("EBUSY: resource busy"), { code: "EBUSY" }); // Windows: running exe
+        return rmSync(p, o);
+      };
+      let again;
+      try {
+        again = await I.resolveEngine({});
+      } finally {
+        fs.rmSync = rmSync;
+      }
+      assert.equal(I.engineVersionOf(again.binaryPath), V);
+      assert.equal((await I.verifiedCachedBinary(V)).ok, true);
+      assert.ok(I.cleanTempDirs(0) >= 1); // the moved-aside old install is swept later
+    });
+  });
+
   test("a 2.x cache entry (no marker) is re-downloaded and verified", async () => {
     await freshCache(async (cache) => {
       fs.mkdirSync(path.join(cache, `v${V}`), { recursive: true });

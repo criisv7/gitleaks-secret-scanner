@@ -190,13 +190,21 @@ const installVersion = async (version, log = () => {}) => {
 
     const raced = await verifiedCachedBinary(version);
     if (raced.ok) return raced.bin; // installed by a concurrent process meanwhile
+    // Never delete the old install in place: on Windows a running gitleaks.exe survives and leaves a half-deleted dir.
     try {
-      fs.rmSync(target, { recursive: true, force: true });
+      if (fs.existsSync(target)) {
+        const old = `${tmp}-old`;
+        fs.renameSync(target, old);
+        try {
+          fs.rmSync(old, { recursive: true, force: true, maxRetries: 3 });
+        } catch {} // still in use: swept later by cleanTempDirs
+      }
       fs.renameSync(stage, target);
     } catch (err) {
-      // Another process may have installed it concurrently: accept theirs if it verifies.
+      // Another process installed it concurrently, or still runs the old binary: accept a verified install.
       const cached = await verifiedCachedBinary(version);
-      if (!cached.ok) throw err;
+      if (cached.ok) return cached.bin;
+      throw err;
     }
     return path.join(target, C.binaryName());
   } finally {
