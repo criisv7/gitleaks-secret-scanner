@@ -6,7 +6,7 @@ const { execFileSync } = require("child_process");
 
 const G = require("./git");
 const { HOOK_MARKER } = require("./constants");
-const { toPosix, UserError } = require("./util");
+const { toPosix, UserError, realish } = require("./util");
 
 const HELP_URL = "https://github.com/criisv7/gitleaks-secret-scanner#gui-git-clients";
 
@@ -142,9 +142,10 @@ const setupHusky = ({ hook = "pre-commit", command, cwd = process.cwd(), log = c
     throw new UserError(`husky ${version} is installed; gitleaks-secret-scanner 3.x supports husky 9+.`, "Upgrade husky (npm install --save-dev husky@latest), or use --setup-git-hook.");
   }
 
-  const relProject = assertQuotable(toPosix(path.relative(root, projectDir)));
+  // Real paths on both sides: Windows can name one folder by its 8.3 short name and its long name.
+  const relProject = assertQuotable(toPosix(path.relative(realish(root), realish(projectDir))));
   const huskyDir = relProject ? `${relProject}/.husky` : ".husky";
-  const relRoot = relProject ? toPosix(path.relative(projectDir, root)) : "";
+  const relRoot = relProject ? toPosix(path.relative(realish(projectDir), realish(root))) : "";
 
   // `husky [dir]` must run from the repository root; it sets core.hooksPath.
   runHusky(projectDir, relProject ? [huskyDir] : [], root);

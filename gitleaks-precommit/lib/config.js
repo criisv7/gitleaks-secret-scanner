@@ -4,7 +4,7 @@ const fs = require("fs");
 const path = require("path");
 
 const { DIFF_MODES, OUTPUT_FORMATS, REPORT_FORMATS, DEFAULT_BASELINE_PATH } = require("./constants");
-const { UserError, isValidVersion, isWithin } = require("./util");
+const { UserError, isValidVersion, isWithin, realish } = require("./util");
 
 // Wrapper commands that run instead of a scan.
 const COMMANDS = {
@@ -459,7 +459,7 @@ const rcReports = (rc, abs = (p) => p, within = null) => {
 const subfolderConfigs = (root, cwd) => {
   let rel;
   try {
-    rel = path.relative(fs.realpathSync(root), fs.realpathSync(cwd));
+    rel = path.relative(realish(root), realish(cwd)); // native: expands Windows 8.3 short names
   } catch {
     return [];
   }
