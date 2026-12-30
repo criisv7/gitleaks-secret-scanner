@@ -269,7 +269,8 @@ const doctor = async (config, { cwd = process.cwd() } = {}) => {
     if (configPath && engine) {
       const empty = makeTempDir("doctor");
       try {
-        await runEngine({ binaryPath: engine.binaryPath, version: engine.version, target: { type: "dir", path: "." }, cwd: empty, configPath });
+        // From the repo root, as scans run, so relative extend paths resolve.
+        await runEngine({ binaryPath: engine.binaryPath, version: engine.version, target: { type: "dir", path: empty }, cwd: root, configPath });
         ok("Config file is valid", path.relative(root, configPath) || configPath);
       } catch (err) {
         bad("Config file rejected by gitleaks", err.message.split("\n").slice(0, 3).join(" "));

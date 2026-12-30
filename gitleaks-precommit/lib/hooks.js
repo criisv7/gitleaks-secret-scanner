@@ -148,8 +148,11 @@ const setupGitHook = ({ hook = "pre-commit", command, cwd = process.cwd(), force
     if (!force) {
       throw new UserError(`${hookFile} already exists and was not created by gitleaks-secret-scanner.`, "Add the scanner command to it yourself, or re-run with --force (the old hook is saved as <hook>.backup).");
     }
-    fs.renameSync(hookFile, `${hookFile}.backup`);
-    log(`Saved the existing hook as ${hook}.backup.`);
+    // Never overwrite an earlier backup: the first one may be the user's original hook.
+    let backup = `${hookFile}.backup`;
+    for (let n = 1; fs.existsSync(backup); n++) backup = `${hookFile}.backup.${n}`;
+    fs.renameSync(hookFile, backup);
+    log(`Saved the existing hook as ${path.basename(backup)}.`);
   }
   const status = writeHookFile(hookFile, block, { shebang: true, replace: force });
   log(`${{ unchanged: "Already configured", replaced: "Updated" }[status] || "Created"}: ${hookFile}`);

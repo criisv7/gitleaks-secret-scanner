@@ -83,6 +83,34 @@ const parseResult = (stdout, stderr, code) => {
   return { root: doc.root, findings: Array.isArray(doc.findings) ? doc.findings : [] };
 };
 
+const BOM_BYTES = 3;
+
+/** True when the file starts with a UTF-8 byte order mark. */
+const hasBom = (file) => {
+  let fd;
+  try {
+    fd = fs.openSync(file, "r");
+    const b = Buffer.alloc(BOM_BYTES);
+    return fs.readSync(fd, b, 0, BOM_BYTES, 0) === BOM_BYTES && b[0] === 0xef && b[1] === 0xbb && b[2] === 0xbf;
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+};
+
+/**
+ * Folder to run a file scan from: the file's git repository (so its config, .gitleaksignore and fingerprints
+ * apply, as in its hooks), else the workspace folder, else the file's own folder.
+ */
+const scanCwd = (file, folder, exists = fs.existsSync) => {
+  for (let dir = path.dirname(file); ; dir = path.dirname(dir)) {
+    if (exists(path.join(dir, ".git"))) return dir;
+    if (path.dirname(dir) === dir) break;
+  }
+  return folder || path.dirname(file);
+};
+
 /** UTF-16 offset (VS Code column) of a UTF-8 byte offset (gitleaks column) in a line; the byte offset itself without the text. */
 const utf16Col = (text, byteCol) => {
   if (typeof text !== "string") return byteCol;
@@ -98,13 +126,15 @@ const utf16Col = (text, byteCol) => {
 
 /**
  * 0-based range of a finding; gitleaks columns are 1-based UTF-8 byte offsets and EndColumn is inclusive.
- * `lineAt(i)` returns the text of 0-based line i (if known), to convert bytes to UTF-16 columns.
+ * `lineAt(i)` returns the text of 0-based line i (if known, without a BOM), to convert bytes to UTF-16 columns.
+ * `bom`: the file starts with a UTF-8 BOM, which gitleaks counts (3 bytes) on the first line but editors hide.
  */
-const findingRange = (f, lineAt = () => undefined) => {
+const findingRange = (f, lineAt = () => undefined, { bom = false } = {}) => {
   const startLine = Math.max(0, (f.StartLine || 1) - 1);
   const endLine = Math.max(startLine, (f.EndLine || f.StartLine || 1) - 1);
-  const startCol = utf16Col(lineAt(startLine), Math.max(0, (f.StartColumn || 1) - 1));
-  let endCol = utf16Col(lineAt(endLine), Math.max(0, f.EndColumn || 0));
+  const skip = (line) => (bom && line === 0 ? BOM_BYTES : 0);
+  const startCol = utf16Col(lineAt(startLine), Math.max(0, (f.StartColumn || 1) - 1 - skip(startLine)));
+  let endCol = utf16Col(lineAt(endLine), Math.max(0, (f.EndColumn || 0) - skip(endLine)));
   if (endLine === startLine && endCol <= startCol) endCol = startCol + 1;
   return { startLine, startCol, endLine, endCol };
 };
@@ -161,9 +191,10 @@ const addIgnoreLine = (text, fingerprint) => {
   return `${body}${body && !body.endsWith("\n") ? "\n" : ""}${fingerprint}\n`;
 };
 
-// Line-comment tokens by language id, for the inline `gitleaks:allow` quick fix.
+// Line-comment tokens by language id, for the inline `gitleaks:allow` quick fix. Only languages where the token
+// starts a comment mid-line: not Dockerfile, Makefile, .properties, INI or plain text, where it changes the value.
 const COMMENT = {
-  "#": ["python", "shellscript", "yaml", "toml", "ruby", "perl", "r", "dockerfile", "makefile", "properties", "dotenv", "ini", "powershell", "elixir", "coffeescript", "terraform", "hcl", "plaintext"],
+  "#": ["python", "shellscript", "yaml", "toml", "ruby", "perl", "r", "dotenv", "powershell", "elixir", "coffeescript", "terraform", "hcl"],
   "//": ["javascript", "typescript", "javascriptreact", "typescriptreact", "java", "c", "cpp", "csharp", "go", "rust", "swift", "kotlin", "scala", "php", "dart", "groovy", "jsonc", "objective-c", "fsharp"],
   "--": ["sql", "lua", "haskell"],
 };
@@ -176,4 +207,4 @@ const allowSuffix = (languageId, lineText) => {
   return `${/\s$/.test(lineText) || lineText === "" ? "" : " "}${tok} gitleaks:allow`;
 };
 
-module.exports = { splitCommand, resolveCli, spawnSpec, utf16Col, scanArgs, parseResult, findingRange, byFile, toEditorPath, message, addIgnoreLine, allowSuffix, commentFor };
+module.exports = { splitCommand, resolveCli, spawnSpec, utf16Col, hasBom, scanCwd, scanArgs, parseResult, findingRange, byFile, toEditorPath, message, addIgnoreLine, allowSuffix, commentFor };

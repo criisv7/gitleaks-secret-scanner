@@ -54,18 +54,33 @@ These fixes were planned as a 2.1.2 hotfix; they ship in 3.0.0-beta.1 instead, s
 - **GitHub Action yes/no inputs are strict:** `fail-on-findings` and `summary` accept true/false, yes/no, on/off, 1/0; anything else fails the step. `sarif`/`html` accept false/no/off/0 to disable.
 - **`--init` writes `.gitleaks.toml` to the repository root**; `--setup-git-hook` and `--doctor` use the hooks folder git really runs (`core.hooksPath`, including `~`); `--setup-git-hook --force` rewrites the scanner's own hook.
 - `HTTPS_PROXY=host:port` is read as `http://host:port`; an invalid proxy value is an error naming the variable.
-- Merge commits are scanned in `push` and `history` modes (git 2.36+, `--diff-merges=remerge`).
+- Merge commits are scanned in `push` and `history` modes (git 2.36+, `--diff-merges=remerge`). Octopus merges (3+ parents), which git cannot remerge, are scanned against their first parent for secrets that no parent already had.
+- Relative `GITLEAKS_CONFIG` and `[extend] path` values resolve from the repository root in every mode, so `ci` and `files` modes (and `--doctor`'s config check) load the same config as `staged`. A relative `GITLEAKS_BINARY` resolves from the current folder.
+- `GITLEAKS_CONFIG` / `GITLEAKS_CONFIG_TOML` take precedence over a `.gitleaksrc` / `package.json` `configPath` (with a warning), as documented; `-c` still wins.
+- `null` in `.gitleaksrc` / `package.json` means "not set". `--doctor`, `--version` and `--engine-version` report invalid values as warnings instead of refusing to run.
+- The AI agent hook waits for its whole input and blocks on empty input. A `Write` that keeps a secret already in the file is allowed, as the same change through `Edit` is.
+- `--setup-git-hook --force` never overwrites an earlier backup (`<hook>.backup.1`, `.backup.2`, ...).
+- GitLab vulnerability ids and SARIF `partialFingerprints` tell apart two secrets on the same line; SARIF `artifactLocation.uri` is URI-encoded (`cfg#prod.env`, `my 100%.env`).
 - In `files` mode, outside-repo files that share a name are all scanned and shown by full path, and naming only missing files is an error (exit 2).
+- README: Bitbucket and Azure branch builds, and the first build of a Jenkins branch, need `BASE_SHA` or `--base` in `ci` mode (they stop with exit code 2 otherwise).
 - Relative paths in `.gitleaksrc` / `package.json` (`configPath`, `ignorePath`, `baselinePath`, report paths) resolve against the folder holding that file, so they work from sub-folders; CLI paths stay relative to the current folder.
 
 ### Security
 - **A repository can no longer choose the executable.** `binaryPath` in `.gitleaksrc` / `package.json` is ignored with a warning (use `GITLEAKS_BINARY`), and a crafted `version` such as `8.30.1/../../x` can no longer point outside the cache to a binary committed in the repo.
 - Cached binaries are always checked against the bundled SHA-256 when one exists. Installs made with `GITLEAKS_SKIP_CHECKSUM=1` are marked unverified and re-downloaded with verification once the variable is unset.
 - `--diff-mode ci` can't be blinded by a file name containing a newline; any unexpected git response is an engine error (exit 2).
-- In `files` mode a scanned file named `.gitleaks.toml` can never become the engine config.
-- The scan cache is invalidated when an `[extend] path` file or the `GITLEAKS_CONFIG` file changes.
+- In `files` mode a scanned file named `.gitleaks.toml` can never become the engine config, and in `files` and `ci` modes (and the agent hook) a scanned `.gitleaksignore` can never become the engine's ignore list.
+- `--diff-mode ci` scans paths that differ only in case or Unicode normalisation (`Secret.txt` / `secret.txt`) separately, so on macOS and Windows runners one can no longer overwrite and hide the other.
+- In `files` mode, the repository's `.gitleaksignore` and baseline never suppress findings in files outside the repository.
+- A secret in a file named `.gitleaks-baseline.json` is reported. Only digests recorded in the baseline in use (`-b`) are skipped there.
+- A short-flag cluster that hides the managed `-s` (`-vs DIR`) is an error on the command line and is dropped from `additionalArgs`.
+- Flags that take no value reject one: `--warn-only=false` and `--include-secrets=false` are errors (exit 2) instead of turning the option on.
+- An out-of-range `redactPercent` passed to the Node.js API redacts the whole secret instead of writing it raw.
+- The scan cache is invalidated when an extended config (`[extend] path`, `extend.path` or `extend = { path = ... }`) or the `GITLEAKS_CONFIG` file changes, and a staged rename is never cached as a clean new file.
 - Control and bidi characters in file names, authors and rule text are escaped in terminal output, GitHub annotations and the Action job summary (Markdown/HTML injection).
 - On `pull_request_target` the Action scans the PR head instead of the base branch.
+- A repository's `"warnOnly": true` can no longer turn the Action (`fail-on-findings: true`) or the GitLab component (`allow-failure: false`) green while secrets are found; the Action's `exit-code` output is `1` whenever there are findings.
+- The Action ignores `GITLEAKS_SKIP=1` (meant for git hooks, often set workflow-wide), so a step can no longer report "No secrets found" without scanning. Use the step's `if:` to skip it.
 - The VS Code extension runs the CLI without a shell, so file names can't inject commands.
 - `GITHUB_TOKEN` is only sent to `api.github.com`; HTTPS-to-HTTP redirects are refused.
 - CSV reports are safe against formula injection; the HTML report runs one hashed inline script under a strict CSP.

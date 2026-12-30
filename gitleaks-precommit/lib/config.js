@@ -50,6 +50,18 @@ const splitShort = (arg, flags) => {
   return [arg, null];
 };
 
+// gitleaks shorthands that take a value. pflag reads a cluster like "-vs DIR" as "-v -s DIR".
+const ENGINE_SHORT_VALUE = "bcfilrs";
+
+// First value-taking shorthand in a short-flag cluster: { flag, at, value } (value null: it takes the next word).
+const shortCluster = (arg) => {
+  if (!/^-[^-]/.test(arg)) return null;
+  for (let k = 1; k < arg.length && arg[k] !== "="; k++) {
+    if (ENGINE_SHORT_VALUE.includes(arg[k])) return { flag: `-${arg[k]}`, at: k - 1, value: arg.slice(k + 1).replace(/^=/, "") || null };
+  }
+  return null;
+};
+
 const reservedError = (flag) =>
   new UserError(`${flag} is managed by gitleaks-secret-scanner and cannot be passed through.`, "Use --diff-mode to choose what is scanned.");
 
@@ -91,6 +103,10 @@ const parseArgs = (argv) => {
       i++;
       return v;
     };
+    // Flags without a value: "--warn-only=false" must not silently turn the option on.
+    const bare = () => {
+      if (inline !== null) throw new UserError(`${arg} does not take a value (got "${argv[i]}").`, `Pass ${arg} on its own, or leave it out.`);
+    };
     const optional = () => {
       if (inline !== null) return inline;
       const v = argv[i + 1];
@@ -100,6 +116,7 @@ const parseArgs = (argv) => {
     };
 
     if (COMMANDS[arg]) {
+      bare();
       cli.commands.push(COMMANDS[arg]);
       continue;
     }
@@ -124,6 +141,7 @@ const parseArgs = (argv) => {
         cli.version = next();
         break;
       case "--use-system-binary":
+        bare();
         cli.useSystemBinary = true;
         break;
       case "--report":
@@ -148,6 +166,7 @@ const parseArgs = (argv) => {
         break;
       }
       case "--include-secrets":
+        bare();
         cli.includeSecrets = true;
         break;
       case "--redact": {
@@ -174,9 +193,11 @@ const parseArgs = (argv) => {
         break;
       }
       case "--warn-only":
+        bare();
         cli.warnOnly = true;
         break;
       case "--json":
+        bare();
         cli.format = "json";
         break;
       case "--format": {
@@ -196,21 +217,26 @@ const parseArgs = (argv) => {
         break;
       }
       case "--no-cache":
+        bare();
         cli.cache = false;
         break;
       case "-q":
       case "--quiet":
+        bare();
         cli.quiet = true;
         break;
       case "--no-annotations":
+        bare();
         cli.annotations = false;
         break;
       case "-v":
       case "--verbose":
+        bare();
         cli.verbose = true;
         break;
       case "--no-banner":
       case "--no-color":
+        bare();
         break; // accepted for 2.x compatibility; the wrapper prints no banner
       case "--command":
         cli.command = next();
@@ -219,10 +245,12 @@ const parseArgs = (argv) => {
         cli.hook = next();
         break;
       case "--force":
+        bare();
         cli.force = true;
         break;
       case "--yes":
       case "-y":
+        bare();
         cli.yes = true;
         break;
       case "--keep": {
@@ -233,6 +261,11 @@ const parseArgs = (argv) => {
       }
       default: {
         if (RESERVED_ENGINE_FLAGS.includes(arg)) throw reservedError(arg);
+        const cluster = shortCluster(argv[i]);
+        if (cluster && RESERVED_SHORT.includes(cluster.flag)) throw reservedError(cluster.flag);
+        if (cluster && cluster.at > 0 && SHORT_VALUE_FLAGS.includes(cluster.flag)) {
+          throw new UserError(`${argv[i]} hides the wrapper flag ${cluster.flag} in a cluster.`, `Pass ${cluster.flag} as a separate argument.`);
+        }
         // A bare word is only an engine flag's value ("--log-level debug"); anything else is a usage error.
         if (!arg.startsWith("-") && passFlagAt !== i - 1) {
           const hint = argv[i - 1] === "--redact" ? `Use --redact=${arg} (the percentage must be attached with =).` : `To scan specific files use: --diff-mode files -- ${arg}`;
@@ -259,9 +292,10 @@ const rcPassThrough = (args, warnings) => {
   const list = [].concat(args || []).map(String);
   const kept = [];
   for (let i = 0; i < list.length; i++) {
-    const [short, shortValue] = splitShort(list[i], RESERVED_SHORT);
-    const flag = shortValue !== null ? short : list[i].split("=")[0];
-    const inline = shortValue !== null || list[i].includes("=");
+    const cluster = shortCluster(list[i]);
+    const reservedShort = cluster && RESERVED_SHORT.includes(cluster.flag);
+    const flag = reservedShort ? cluster.flag : list[i].split("=")[0];
+    const inline = reservedShort ? cluster.value !== null : list[i].includes("=");
     if (!RESERVED_ENGINE_FLAGS.includes(flag)) {
       kept.push(list[i]);
       continue;
@@ -333,6 +367,8 @@ const checkRc = (obj, source, warnings, lenient) => {
     return {};
   }
   const out = { ...obj };
+  // null means unset (2.x wrote null defaults).
+  for (const key of Object.keys(out)) if (out[key] === null) delete out[key];
   if (out.binaryPath !== undefined) {
     warnings.push(`Ignoring "binaryPath" in ${source}: repository files cannot choose the executable. Set GITLEAKS_BINARY=/path/to/gitleaks instead.`);
     delete out.binaryPath;
@@ -382,12 +418,18 @@ const rcReports = (rc, abs = (p) => p) => {
  */
 const loadConfig = (argv, root = process.cwd(), env = process.env) => {
   const { cli, warnings } = parseArgs(argv);
-  const lenient = ["help", "about"].includes(cli.commands[0]); // help must work even with a broken config
+  // help and the diagnostic commands must work even with a broken config (bad keys become warnings).
+  const lenient = ["help", "about", "doctor", "version", "engine-version"].includes(cli.commands[0]);
   const rc = rcFrom(root, warnings, lenient);
   const pick = (k) => (cli[k] !== undefined ? cli[k] : rc[k]);
   // CLI paths are relative to cwd; config-file paths are relative to the folder holding the config.
   const abs = (p) => (typeof p === "string" && p && !path.isAbsolute(p) ? path.resolve(root, p) : p);
   const pickPath = (k) => (cli[k] !== undefined ? cli[k] : abs(rc[k]));
+  // Environment beats .gitleaksrc: gitleaks' GITLEAKS_CONFIG(_TOML) wins over a repo's configPath.
+  const envConfig = env.GITLEAKS_CONFIG || env.GITLEAKS_CONFIG_TOML;
+  if (envConfig && cli.configPath === undefined && rc.configPath !== undefined) {
+    warnings.push(`Ignoring "configPath" from .gitleaksrc/package.json: ${env.GITLEAKS_CONFIG ? "GITLEAKS_CONFIG" : "GITLEAKS_CONFIG_TOML"} is set.`);
+  }
   const config = {
     commands: cli.commands,
     engineArgs: cli.engineArgs,
@@ -405,7 +447,7 @@ const loadConfig = (argv, root = process.cwd(), env = process.env) => {
     base: pick("base"),
     head: pick("head"),
     depth: pick("depth"),
-    configPath: pickPath("configPath"),
+    configPath: envConfig && cli.configPath === undefined ? undefined : pickPath("configPath"),
     ignorePath: pickPath("ignorePath"),
     baselinePath: pickPath("baselinePath"),
     createBaseline: cli.createBaseline,

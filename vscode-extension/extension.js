@@ -25,7 +25,7 @@ const onPath = (bin) => {
   return null;
 };
 
-// Text of 0-based line i of a file: the open document's, else the file on disk (for byte-to-UTF-16 columns).
+// Text of 0-based line i of a file: the open document's, else the file on disk (for byte-to-UTF-16 columns), BOM removed.
 const linesOf = (file) => {
   const doc = vscode.workspace.textDocuments.find((d) => d.uri.scheme === "file" && d.uri.fsPath === file);
   if (doc) return (i) => (i < doc.lineCount ? doc.lineAt(i).text : undefined);
@@ -33,7 +33,7 @@ const linesOf = (file) => {
   return (i) => {
     if (!lines) {
       try {
-        lines = fs.readFileSync(file, "utf8").split(/\r?\n/);
+        lines = fs.readFileSync(file, "utf8").replace(/^\uFEFF/, "").split(/\r?\n/);
       } catch {
         lines = [];
       }
@@ -93,9 +93,9 @@ const notFound = async () => {
 const severity = () => vscode.DiagnosticSeverity[cfg().get("severity", "Error")] ?? vscode.DiagnosticSeverity.Error;
 
 // `root` is null for in-memory documents: no .gitleaksignore quick fix for them.
-const toDiagnostics = (root, file, findings, lineAt) =>
+const toDiagnostics = (root, file, findings, lineAt, bom = false) =>
   findings.map((f) => {
-    const r = L.findingRange(f, lineAt);
+    const r = L.findingRange(f, lineAt, { bom });
     const d = new vscode.Diagnostic(new vscode.Range(r.startLine, r.startCol, r.endLine, r.endCol), L.message(f), severity());
     d.source = SOURCE;
     d.code = f.RuleID;
@@ -113,9 +113,8 @@ const cliFor = (anchor) => L.resolveCli({ setting: cfg().get("command", ""), wor
 
 const scan = async (uris, { changes = false } = {}) => {
   const anchor = uris && uris[0];
-  // A file outside every workspace folder is scanned from its own folder, so its repo, config and fingerprints apply.
-  const own = anchor && !changes && !vscode.workspace.getWorkspaceFolder(anchor) ? path.dirname(anchor.fsPath) : null;
-  const cwd = own || folderFor(anchor) || (anchor && path.dirname(anchor.fsPath));
+  // A file is scanned from its own repository, so that repo's config, .gitleaksignore and fingerprints apply.
+  const cwd = anchor && !changes ? L.scanCwd(anchor.fsPath, vscode.workspace.getWorkspaceFolder(anchor) && folderFor(anchor)) : folderFor(anchor) || (anchor && path.dirname(anchor.fsPath));
   if (!cwd) return;
   const cli = cliFor(anchor);
   if (!cli) return notFound();
@@ -126,7 +125,7 @@ const scan = async (uris, { changes = false } = {}) => {
     const grouped = L.byFile(root, findings, { requested: changes ? [] : uris.map((u) => u.fsPath), folders });
     if (changes) diagnostics.clear();
     else for (const u of uris) diagnostics.delete(u);
-    for (const [file, list] of grouped) diagnostics.set(vscode.Uri.file(file), toDiagnostics(root, file, list, linesOf(file)));
+    for (const [file, list] of grouped) diagnostics.set(vscode.Uri.file(file), toDiagnostics(root, file, list, linesOf(file), L.hasBom(file)));
     return findings.length;
   } catch (e) {
     return failed(e);

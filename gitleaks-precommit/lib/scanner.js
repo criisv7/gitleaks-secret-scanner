@@ -8,7 +8,7 @@ const { runEngine } = require("./engine");
 const { detectCi } = require("./ci-env");
 const { resolveEngine } = require("./installer");
 const F = require("./findings");
-const { ZERO_SHA, DEFAULT_BASELINE_PATH } = require("./constants");
+const { ZERO_SHA } = require("./constants");
 const { makeTempDir, removeDir, sha256, toPosix, UserError } = require("./util");
 const pkg = require("../package.json");
 
@@ -42,15 +42,51 @@ const findConfig = (root, explicit, cwd) => {
   return hit || null;
 };
 
-// `[extend] path = "..."` of a gitleaks config, if any.
-const extendPath = (text) => {
-  const section = text.split(/^(?=\s*\[)/m).find((sec) => /^\s*\[extend\]/.test(sec));
-  const m = section && /^\s*path\s*=\s*(["'])(.+?)\1/m.exec(section);
-  return m ? m[2] : null;
+const EXTEND_IN_SECTION = [/^(\s*path\s*=\s*)(["'])(.+?)\2/m];
+const EXTEND_AT_TOP = [/^(\s*extend\s*\.\s*path\s*=\s*)(["'])(.+?)\2/m, /^(\s*extend\s*=\s*\{[^}\n]*?\bpath\s*=\s*)(["'])(.+?)\2/m];
+
+// The extend path of a gitleaks config (`[extend] path`, `extend.path` or `extend = { path }`): { value, start, end } of its quoted string.
+const extendMatch = (text) => {
+  let offset = 0;
+  for (const [i, part] of text.split(/^(?=\s*\[)/m).entries()) {
+    const res = /^\s*\[\s*extend\s*\]/.test(part) ? EXTEND_IN_SECTION : i === 0 && !/^\s*\[/.test(part) ? EXTEND_AT_TOP : [];
+    for (const re of res) {
+      const m = re.exec(part);
+      if (m) return { value: m[3], start: offset + m.index + m[1].length, end: offset + m.index + m[0].length };
+    }
+    offset += part.length;
+  }
+  return null;
+};
+
+const extendPath = (text) => (extendMatch(text) || {}).value || null;
+
+const tomlString = (s) => (/['\n]/.test(s) ? JSON.stringify(s) : `'${s}'`);
+
+// Copy of a config whose extend chain uses absolute paths, resolved from the repo root as gitleaks does in the git
+// modes (it resolves them against its cwd), so dir scans that run in a temp folder load the same config.
+const portableConfig = (text, root, dir, depth = 0) => {
+  const m = extendMatch(text);
+  let out = text;
+  if (m && depth < 8) {
+    const abs = path.resolve(root, m.value);
+    const target = fs.existsSync(abs) && fs.statSync(abs).isFile() ? portableConfig(fs.readFileSync(abs, "utf8"), root, dir, depth + 1) : abs;
+    out = text.slice(0, m.start) + tomlString(target) + text.slice(m.end);
+  }
+  const file = path.join(dir, `config-${depth}.toml`);
+  fs.writeFileSync(file, out);
+  return file;
+};
+
+// The config text a dir scan uses, in gitleaks' own order: --config, GITLEAKS_CONFIG (from the repo root), GITLEAKS_CONFIG_TOML, default.
+const dirConfigText = (configPath, root, env = process.env) => {
+  const file = configPath || (env.GITLEAKS_CONFIG && path.resolve(root, env.GITLEAKS_CONFIG));
+  if (file && !fs.existsSync(file)) throw new UserError(`Config file not found: ${file}`, "Check GITLEAKS_CONFIG.");
+  return file ? fs.readFileSync(file, "utf8") : env.GITLEAKS_CONFIG_TOML || DEFAULT_CONFIG;
 };
 
 // Config text plus every file it extends (followed recursively, cycle-safe), for the scan cache salt.
-// An extend path is tried relative to the extending file and to the engine's cwd (the repo root).
+// An extend path is tried relative to the extending file and to the engine's cwd (the repo root, in every mode).
 const effectiveConfig = (text, dir, root, seen = new Set()) => {
   const ext = extendPath(text);
   if (!ext) return text;
@@ -84,7 +120,8 @@ const scanVirtualCommit = async (ctx, tree) => {
   const commit = G.commitTree(tree, parent, ctx.root);
   const logOpts = parent ? `${G.revParse(parent, ctx.root)}..${commit}` : commit;
   const raw = await ctx.run(ctx.gitTarget(logOpts), ctx.root);
-  if (ctx.cache && raw.length === 0) ctx.cache.add(keys);
+  // The engine diffs with rename detection: a renamed file scans clean, so its add key must not be cached.
+  if (ctx.cache && raw.length === 0 && !G.hasRenames(parentTree, tree, ctx.root)) ctx.cache.add(keys);
   return { findings: F.normalize(raw, { stripCommit: true, pathPrefix: ctx.root, lineOf: ctx.lineOf }) };
 };
 
@@ -138,23 +175,44 @@ const scanFiles = async (ctx) => {
   }
   for (const e of entries) e.display = e.outside && entries.some((o) => o !== e && o.rel === e.rel && o.abs !== e.abs) ? toPosix(e.abs) : e.rel;
   ctx.log(`Scanning ${entries.length} file(s)...`);
+  const write = (batch, dir) =>
+    batch.forEach((e) => {
+      const target = path.join(dir, e.path);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, e.content);
+    });
+  return { findings: await scanLayouts(ctx, entries, write) };
+};
+
+// Case- and Unicode-normalisation-insensitive key: such paths are one file on macOS and Windows.
+const caseKey = (p) => p.normalize("NFC").toLowerCase();
+
+// Scans entries ({ rel, display, outside? }) in temp dirs where no two paths collide, mapping findings back to display paths.
+// gitleaks loads <scan root>/.gitleaksignore itself, so a scanned file of that name is written under another name.
+// write(batch, dir) writes each entry at its `path` and returns false when there is nothing to scan.
+const scanLayouts = async (ctx, entries, write) => {
   const findings = [];
-  for (const batch of layoutBatches(entries)) {
-    const dir = makeTempDir("files");
+  const laid = entries.map((e) => ({ ...e, path: caseKey(e.rel) === ".gitleaksignore" ? `${e.rel}.gss-scanned` : e.rel }));
+  for (const batch of layoutBatches(laid)) {
+    const dir = makeTempDir("scan");
     try {
-      for (const e of batch.values()) {
-        const target = path.join(dir, e.rel);
-        fs.mkdirSync(path.dirname(target), { recursive: true });
-        fs.writeFileSync(target, e.content);
-      }
+      if ((await write([...batch.values()], dir)) === false) continue;
       const raw = await ctx.run({ type: "dir", path: "." }, dir);
-      const rename = (file) => (batch.get(file.toLowerCase()) || { display: file }).display;
-      findings.push(...F.normalize(raw, { pathPrefix: dir, rename }));
+      const hits = [];
+      const rename = (file) => {
+        const e = batch.get(caseKey(file));
+        hits.push(e);
+        return e ? e.display : file;
+      };
+      F.normalize(raw, { pathPrefix: dir, rename }).forEach((f, i) => {
+        if (hits[i] && hits[i].outside) ctx.outside.add(f);
+        findings.push(f);
+      });
     } finally {
       removeDir(dir);
     }
   }
-  return { findings };
+  return findings;
 };
 
 // Splits entries into temp-dir layouts where no two paths collide (case-insensitively, or as file vs folder).
@@ -162,7 +220,7 @@ const layoutBatches = (entries) => {
   const batches = [];
   const parents = (key) => key.split("/").slice(0, -1).map((_, i, a) => a.slice(0, i + 1).join("/"));
   for (const e of entries) {
-    const key = e.rel.toLowerCase();
+    const key = caseKey(e.path || e.rel);
     const fits = (b) => !b.files.has(key) && !b.dirs.has(key) && !parents(key).some((p) => b.files.has(p));
     let b = batches.find(fits);
     if (!b) batches.push((b = { files: new Map(), dirs: new Set() }));
@@ -260,26 +318,36 @@ const scanCi = async (ctx) => {
   ctx.log(`Scanning the final state of ${files.length} changed file(s) between ${from.slice(0, 8)} and ${head.slice(0, 8)} (${ci.provider})...`);
   if (files.length === 0) return { findings: [], range };
 
-  const dir = makeTempDir("ci");
-  try {
-    if (G.writeBlobsAt(head, files, dir, ctx.root).length === 0) return { findings: [], range };
-    const raw = await ctx.run({ type: "dir", path: "." }, dir);
-    const findings = F.normalize(raw, { pathPrefix: dir }).map((f) => {
-      const who = G.blame(head, f.File, f.StartLine, ctx.root);
-      return who ? { ...f, ...Object.fromEntries(Object.entries(who).filter(([, v]) => v)) } : f;
-    });
-    return { findings, range };
-  } finally {
-    removeDir(dir);
-  }
+  // Paths differing only in case are separate files in git but one file on macOS/Windows: scan them in separate batches.
+  const entries = files.map((f) => ({ rel: f, display: f }));
+  const write = (batch, dir) => {
+    const as = new Map(batch.map((e) => [e.rel, e.path]));
+    return G.writeBlobsAt(head, [...as.keys()], dir, ctx.root, (f) => as.get(f)).length > 0;
+  };
+  const findings = (await scanLayouts(ctx, entries, write)).map((f) => {
+    const who = G.blame(head, f.File, f.StartLine, ctx.root);
+    return who ? { ...f, ...Object.fromEntries(Object.entries(who).filter(([, v]) => v)) } : f;
+  });
+  return { findings, range };
 };
 
 const scanHistory = async (ctx) => {
   const depth = ctx.opts.depth;
   ctx.log(depth ? `Scanning the last ${depth} commit(s)...` : `Scanning full history (${G.commitCount("--all", ctx.root)} commits)...`);
   // Without log options gitleaks runs `--full-history --all`; keep that when adding the merge diff option.
-  const raw = await ctx.run(ctx.gitTarget(withMerges(ctx, depth ? `--max-count=${depth}` : "--full-history --all")), ctx.root);
-  return { findings: normalizeCommits(ctx, raw) };
+  const logOpts = depth ? `--max-count=${depth}` : "--full-history --all";
+  const raw = await ctx.run(ctx.gitTarget(withMerges(ctx, logOpts)), ctx.root);
+  return { findings: normalizeCommits(ctx, [...raw, ...(await octopusFindings(ctx, depth ? `${logOpts} HEAD` : logOpts))]) };
+};
+
+// git skips remerge diffs of octopus merges (3+ parents): scan those against their first parent instead,
+// keeping only secrets that no parent's version of the file already holds (what the merge itself added).
+const octopusFindings = async (ctx, logOpts) => {
+  if (!ctx.mergeOpt) return [];
+  const octopus = G.octopusMerges(logOpts.split(" "), ctx.root);
+  if (octopus.length === 0) return [];
+  const raw = await ctx.run(ctx.gitTarget(`--no-walk --diff-merges=first-parent ${octopus.join(" ")}`), ctx.root);
+  return raw.filter((f) => !G.parentsOf(f.Commit, ctx.root).some((p) => (G.blobText(p, f.File, ctx.root) || "").includes(f.Secret)));
 };
 
 // Adds merge-commit diffs to log options (git 2.36+); older git skips merges, as gitleaks does by default.
@@ -343,7 +411,8 @@ const scanPush = async (ctx) => {
       continue;
     }
     ctx.log(`Scanning ${count} commit(s) to push (${logOpts})...`);
-    findings.push(...normalizeCommits(ctx, await ctx.run(ctx.gitTarget(withMerges(ctx, logOpts)), ctx.root)));
+    const raw = await ctx.run(ctx.gitTarget(withMerges(ctx, logOpts)), ctx.root);
+    findings.push(...normalizeCommits(ctx, [...raw, ...(await octopusFindings(ctx, logOpts))]));
   }
   return { findings };
 };
@@ -384,16 +453,18 @@ const scan = async (opts = {}) => {
     cache: useCache ? ScanCache.open(path.join(gitDir, "gitleaks-secret-scanner-cache.json")) : null,
     cacheSalt: useCache ? sha256([pkg.version, engine.version || engine.binaryPath, configSalt(configPath, root), passThrough.join("\0")].join("\0")) : null,
     lineOf: lineReader(root),
+    // Findings in files outside the repo: repo .gitleaksignore / baseline entries never apply to them.
+    outside: new WeakSet(),
     run: async (target, cwd) => {
-      // A dir target always gets an explicit config, so a scanned .gitleaks.toml at the temp root is never auto-loaded.
-      const fallback = target.type === "dir" && !configPath && !process.env.GITLEAKS_CONFIG && !process.env.GITLEAKS_CONFIG_TOML;
-      const cfgDir = fallback ? makeTempDir("config") : null;
+      const go = (config) => runEngine({ binaryPath: engine.binaryPath, version: engine.version, target, cwd, configPath: config, passThrough, verbose: opts.verbose });
+      if (target.type !== "dir") return go(configPath);
+      // Dir scans run in a temp folder: an explicit config (so a scanned .gitleaks.toml is never auto-loaded) whose
+      // relative GITLEAKS_CONFIG and extend paths resolve from the repo root, as in the git modes.
+      const cfgDir = makeTempDir("config");
       try {
-        if (cfgDir) fs.writeFileSync(path.join(cfgDir, "gitleaks.toml"), DEFAULT_CONFIG);
-        const config = cfgDir ? path.join(cfgDir, "gitleaks.toml") : configPath;
-        return await runEngine({ binaryPath: engine.binaryPath, version: engine.version, target, cwd, configPath: config, passThrough, verbose: opts.verbose });
+        return await go(portableConfig(dirConfigText(configPath, root), root, cfgDir));
       } finally {
-        if (cfgDir) removeDir(cfgDir);
+        removeDir(cfgDir);
       }
     },
   };
@@ -402,11 +473,13 @@ const scan = async (opts = {}) => {
   const ignoreEntries = F.loadIgnoreEntries(root, userPath(opts.ignorePath, root, opts.cwd));
   const baselinePath = userPath(opts.baselinePath, root, opts.cwd);
   const baseline = baselinePath ? F.loadBaseline(baselinePath) : [];
-  // The baseline file only holds digests; never report findings inside it.
-  const baselineFiles = new Set([DEFAULT_BASELINE_PATH, baselinePath && toPosix(path.relative(root, baselinePath))].filter(Boolean));
-  const all = F.dedupe(result.findings).filter((f) => !baselineFiles.has(f.File));
-  const findings = all.filter((f) => !F.isIgnored(f, ignoreEntries) && !(baseline.length && F.inBaseline(f, baseline)));
-  const ignored = all.filter((f) => F.isIgnored(f, ignoreEntries)).length;
+  // The baseline in use holds digests: a digest it records is not a secret. Anything else in it is still reported.
+  const baselineFile = baselinePath && toPosix(path.relative(root, baselinePath));
+  const isDigest = (f) => f.File === baselineFile && baseline.some((b) => b.hash && b.hash === f.Secret);
+  const all = F.dedupe(result.findings).filter((f) => !isDigest(f));
+  const ignorable = (f) => !ctx.outside.has(f);
+  const ignored = all.filter((f) => ignorable(f) && F.isIgnored(f, ignoreEntries)).length;
+  const findings = all.filter((f) => !ignorable(f) || (!F.isIgnored(f, ignoreEntries) && !(baseline.length && F.inBaseline(f, baseline))));
 
   return {
     mode,

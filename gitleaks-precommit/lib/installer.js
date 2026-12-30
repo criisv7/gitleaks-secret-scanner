@@ -252,7 +252,7 @@ const findOnPath = (name) => {
       const candidate = path.join(dir, process.platform === "win32" && !name.toLowerCase().endsWith(ext.toLowerCase()) ? name + ext.toLowerCase() : name);
       try {
         fs.accessSync(candidate, fs.constants.X_OK);
-        if (fs.statSync(candidate).isFile()) return candidate;
+        if (fs.statSync(candidate).isFile()) return path.resolve(candidate);
       } catch {}
     }
   }
@@ -312,7 +312,8 @@ const platformPackageBinary = async (version, log) => {
  * @returns {Promise<{binaryPath: string, version: string|null, source: string}>}
  */
 const resolveEngine = async ({ version, binaryPath, useSystemBinary, log = () => {} } = {}) => {
-  const explicitBinary = binaryPath || process.env.GITLEAKS_BINARY;
+  // Absolute, so it still starts when the engine runs from another folder.
+  const explicitBinary = (binaryPath || process.env.GITLEAKS_BINARY) && path.resolve(binaryPath || process.env.GITLEAKS_BINARY);
   if (explicitBinary) {
     if (!fs.existsSync(explicitBinary)) throw new UserError(`GITLEAKS_BINARY/binaryPath points to a missing file: ${explicitBinary}`);
     return { binaryPath: explicitBinary, version: engineVersionOf(explicitBinary), source: "custom binary" };

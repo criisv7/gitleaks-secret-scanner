@@ -58,7 +58,7 @@ Exit codes: `0` no secrets, `1` secrets found, `2` error. A broken config is an 
 |---|---|---|
 | `staged` (default) | lines added in staged changes | pre-commit hooks |
 | `all` | lines added in all uncommitted changes: staged, unstaged and untracked (the index is not touched) | a check before you stage |
-| `push` | commits about to be pushed (reads git's pre-push refs), including what merge commits add (git 2.36+) | pre-push hooks |
+| `push` | commits about to be pushed (reads git's pre-push refs), including what merge commits add, octopus merges too (git 2.36+) | pre-push hooks |
 | `ci` | the final state of files changed between base and head | pull/merge request pipelines |
 | `history` | the whole history; `--depth <n>` limits it to the last n commits | audits, scheduled scans |
 | `files` | whole files given after `--`, also outside a git repository (exit 2 if none of them exists) | editors, scripts, one-off checks |
@@ -107,7 +107,7 @@ The action scans the pull request (or the pushed commits, final state, see [Why 
 | `summary` | `true` | same as `fail-on-findings` |
 | `working-directory` | `.` | |
 
-Outputs: `findings` (count) and `exit-code`.
+Outputs: `findings` (count) and `exit-code`. Findings fail the step whenever `fail-on-findings` is `true`, even if the repository sets `"warnOnly": true` (then `exit-code` is `1` too). The action ignores `GITLEAKS_SKIP`, which is meant for git hooks; use the step's `if:` to skip a scan.
 
 On `pull_request_target` the workflow runs on the base branch, so check out the pull request head before the scan; the action then scans the pull request's commits (`pull_request.head.sha`). Do not run the pull request's own code in such a job, as it has access to your secrets:
 
@@ -137,7 +137,7 @@ include:
       stage: test
 ```
 
-Inputs: `stage`, `job-name`, `version`, `image` (needs Node 18+ and git, default `node:22`), `mode`, `args`, `allow-failure`. The job caches the engine between pipelines.
+Inputs: `stage`, `job-name`, `version`, `image` (needs Node 18+ and git, default `node:22`), `mode`, `args`, `allow-failure`. The job caches the engine between pipelines. Findings fail the job unless `allow-failure` is `true`, even if the repository sets `"warnOnly": true`.
 
 Or write the job yourself:
 
@@ -154,7 +154,7 @@ secret-scan:
 
 ### Other CI
 
-`--diff-mode ci` reads the base and head from Bitbucket Pipelines, Azure Pipelines and Jenkins (multibranch pull requests via `CHANGE_TARGET`, or the Git plugin's `GIT_PREVIOUS_SUCCESSFUL_COMMIT` for branch builds). Anywhere else, pass them yourself:
+`--diff-mode ci` reads the base and head from Bitbucket Pipelines, Azure Pipelines and Jenkins (multibranch pull requests via `CHANGE_TARGET`, or the Git plugin's `GIT_PREVIOUS_SUCCESSFUL_COMMIT` for branch builds). Pull request builds work as they are. Branch (push) builds on Bitbucket and Azure, and the first build of a Jenkins branch, have no base to compare with: they stop with exit code 2 until you set `BASE_SHA` or pass `--base` (for example `--base origin/main`, or `--base HEAD~1` for the last commit only). Anywhere else, pass them yourself:
 
 ```bash
 npx gitleaks-secret-scanner --diff-mode ci --base origin/main --head HEAD
@@ -181,7 +181,7 @@ npx gitleaks-secret-scanner --setup-git-hook                  # .git/hooks/pre-c
 npx gitleaks-secret-scanner --setup-git-hook --hook pre-push
 ```
 
-An existing hook is left alone unless you pass `--force`, which saves it as `.backup` (the scanner's own hook is simply rewritten). Use `--command "<cmd>"` to change what the hook runs. `--setup-git-hook` and `--doctor` follow `core.hooksPath` (including `~`).
+An existing hook is left alone unless you pass `--force`, which saves it as `<hook>.backup` (then `<hook>.backup.1`, `.2`, … so an earlier backup is never overwritten; the scanner's own hook is simply rewritten). Use `--command "<cmd>"` to change what the hook runs. `--setup-git-hook` and `--doctor` follow `core.hooksPath` (including `~`).
 
 ### pre-commit framework
 
@@ -226,9 +226,9 @@ Coding agents write files without going through `git commit`. The agent hook che
 }
 ```
 
-A blocked edit returns exit code 2 with the file, line and rule (never the secret), so the agent can use an environment variable instead. The hook **fails closed**: an engine or config error, or a write payload it cannot read, also blocks the edit (exit 2). `GITLEAKS_SKIP=1` skips it.
+A blocked edit returns exit code 2 with the file, line and rule (never the secret), so the agent can use an environment variable instead. The hook **fails closed**: an engine or config error, or a write payload it cannot read (including empty input), also blocks the edit (exit 2). It waits for the whole payload, however slowly it arrives. `GITLEAKS_SKIP=1` skips it.
 
-Your `.gitleaks.toml` and `gitleaks:allow` comments apply. `.gitleaksignore` fingerprints apply to real lines of files inside the repository (an edit is applied to the current file before scanning); for snippets that are not a file in the repository, only `gitleaks:allow` works.
+Your `.gitleaks.toml` and `gitleaks:allow` comments apply. Secrets already in a file do not block an edit or a full-file write that keeps them; only new ones do. `.gitleaksignore` fingerprints apply to real lines of files inside the repository (an edit is applied to the current file before scanning); for snippets that are not a file in the repository, only `gitleaks:allow` works.
 
 ## VS Code
 
@@ -247,7 +247,7 @@ For false positives, pick one:
 | Config | an `[allowlist]` in `.gitleaks.toml` (`npx gitleaks-secret-scanner --init`) | paths, patterns, rules |
 | Baseline | `--create-baseline`, then `-b .gitleaks-baseline.json` | all current findings |
 
-The baseline is for adopting the scanner in an existing repository: record today's findings once, commit the file, and from then on only new secrets fail. It stores a SHA-256 digest of each secret, never the secret itself, and still matches when the line moves.
+The baseline is for adopting the scanner in an existing repository: record today's findings once, commit the file, and from then on only new secrets fail. It stores a SHA-256 digest of each secret, never the secret itself, and still matches when the line moves. Only findings whose digest is in the baseline given with `-b` are skipped; the baseline file itself is scanned like any other file.
 
 ```bash
 npx gitleaks-secret-scanner --diff-mode history --create-baseline
@@ -272,13 +272,15 @@ npx gitleaks-secret-scanner --format github                # ::error annotations
 | `csv` | `gitleaks-report.csv` | spreadsheets (formula injection safe) |
 | `json` | `gitleaks-report.json` | scripts (gitleaks report format) |
 
+SARIF results carry `partialFingerprints` (`secret/v1`) so code scanning can match a finding across runs. GitLab vulnerability ids changed formula during the beta, so existing ids in a GitLab project differ once.
+
 Reports and `--json` redact secrets. Use `--redact=<percent>` to show part of each secret, or `--include-secrets` to keep them. Console output never prints secrets.
 
 `--format` controls stdout: `pretty` (default), `json`, `github` or `gitlab`. In GitHub Actions, annotations are added automatically. Turn them off with `--no-annotations`.
 
 ## Configuration
 
-Settings are read in this order, first wins: command-line flags, environment variables, `.gitleaksrc` (JSON) in the repository root, then a `"gitleaks-secret-scanner"` key in `package.json`.
+Settings are read in this order, first wins: command-line flags, environment variables, `.gitleaksrc` (JSON) in the repository root, then a `"gitleaks-secret-scanner"` key in `package.json`. For the gitleaks config this means `-c` beats `GITLEAKS_CONFIG`/`GITLEAKS_CONFIG_TOML`, which beat `configPath` (with a warning). Paths in `.gitleaksrc`/`package.json` are relative to the repository root. A `null` value means "not set".
 
 ```json
 {
@@ -295,9 +297,11 @@ Settings are read in this order, first wins: command-line flags, environment var
 }
 ```
 
-Other keys: `ignorePath`, `depth`, `base`, `head`, `includeSecrets`, `useSystemBinary`, `annotations`, and the 2.x keys `htmlReport`, `reportFormat`, `reportPath`. Unknown keys produce a warning; a value of the wrong type (for example `"warnOnly": "false"`) is an error (exit 2).
+Other keys: `ignorePath`, `depth`, `base`, `head`, `includeSecrets`, `useSystemBinary`, `annotations`, and the 2.x keys `htmlReport`, `reportFormat`, `reportPath`. Unknown keys produce a warning; a value of the wrong type (for example `"warnOnly": "false"`) is an error (exit 2). `--doctor`, `--version` and `--engine-version` still run and show it as a warning.
 
-The gitleaks rules live in `.gitleaks.toml` (also `gitleaks.toml` or `.gitleaks/config.toml`). `npx gitleaks-secret-scanner --init` creates one in the repository root that extends the default rules, and prints its path. Flags the wrapper does not know are passed to gitleaks, for example `--enable-rule aws-access-token` or `--max-decode-depth 3`. Flags that would change what is scanned (`--source`, `--log-opts`, `--no-git`, `--staged`, `--exit-code`) are managed by the wrapper.
+The gitleaks rules live in `.gitleaks.toml` (also `gitleaks.toml` or `.gitleaks/config.toml`). `npx gitleaks-secret-scanner --init` creates one in the repository root that extends the default rules, and prints its path. Flags the wrapper does not know are passed to gitleaks, for example `--enable-rule aws-access-token` or `--max-decode-depth 3`. Flags that would change what is scanned (`--source`, `--log-opts`, `--no-git`, `--staged`, `--exit-code`) are managed by the wrapper. Flags that take no value (`--warn-only`, `--json`, `--quiet`, `--no-cache`, `--force`, …) reject `--flag=value` with exit 2, so `--warn-only=false` cannot turn the option on. A short-flag cluster that contains `-s` (`-vs DIR`) or hides a wrapper flag that takes a value (`-vc file`) is an error too.
+
+A relative `GITLEAKS_CONFIG` path, and a relative `[extend] path` inside the config, resolve from the repository root in every mode, so `staged`, `ci`, `files` and `--doctor` load the same rules.
 
 | Environment variable | |
 |---|---|

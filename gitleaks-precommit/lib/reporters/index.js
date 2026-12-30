@@ -2,17 +2,24 @@
 
 const fs = require("fs");
 const path = require("path");
+const { pathToFileURL } = require("url");
 
 const pkg = require("../../package.json");
 const { DEFAULT_REPORT_PATHS } = require("../constants");
 const { sha256 } = require("../util");
 const { renderHtml } = require("./html");
 
+// An out-of-range percentage (API callers are not validated) redacts everything.
 const redactSecret = (secret, percent) => {
   if (!secret) return secret;
-  const keep = Math.floor(secret.length * (1 - percent / 100));
+  const p = typeof percent === "number" && percent >= 0 && percent <= 100 ? percent : 100;
+  const keep = Math.floor(secret.length * (1 - p / 100));
   return keep > 0 ? `${secret.slice(0, keep)}...` : "REDACTED";
 };
+
+// SHA-256 of each prepared finding's raw secret, so report ids stay distinct after redaction.
+const rawDigests = new WeakMap();
+const secretDigest = (f) => rawDigests.get(f) || (f.Secret ? sha256(f.Secret) : "");
 
 // Reports never carry raw secrets unless includeSecrets is set.
 const prepare = (findings, { includeSecrets = false, redactPercent = 100 } = {}) =>
@@ -20,8 +27,16 @@ const prepare = (findings, { includeSecrets = false, redactPercent = 100 } = {})
     ? findings
     : findings.map((f) => {
         const red = redactSecret(f.Secret, redactPercent);
-        return { ...f, Secret: red, Match: f.Match && f.Secret ? f.Match.split(f.Secret).join(red) : f.Match };
+        const out = { ...f, Secret: red, Match: f.Match && f.Secret ? f.Match.split(f.Secret).join(red) : f.Match };
+        if (f.Secret) rawDigests.set(out, sha256(f.Secret));
+        return out;
       });
+
+// Identifies one secret: two secrets of one rule on one line share a Fingerprint (file:rule:line).
+const findingId = (f) => sha256(`${f.Fingerprint}:${f.StartColumn || 0}:${secretDigest(f)}`);
+
+// SARIF uris are URI references: encode each segment ("cfg#prod.env" is not "cfg"); absolute paths become file: URLs.
+const sarifUri = (file) => (/^(\/|[A-Za-z]:\/)/.test(file) ? pathToFileURL(file).href : file.split("/").map(encodeURIComponent).join("/"));
 
 const CSV_COLUMNS = ["RuleID", "Commit", "File", "SymlinkFile", "Secret", "Match", "StartLine", "EndLine", "StartColumn", "EndColumn", "Author", "Message", "Date", "Email", "Fingerprint", "Tags"];
 
@@ -83,7 +98,7 @@ const toSarif = (findings, meta) => {
             locations: [
               {
                 physicalLocation: {
-                  artifactLocation: { uri: f.File },
+                  artifactLocation: { uri: sarifUri(String(f.File || "")) },
                   region: {
                     startLine: f.StartLine || 1,
                     endLine: f.EndLine || f.StartLine || 1,
@@ -97,6 +112,7 @@ const toSarif = (findings, meta) => {
             partialFingerprints: {
               ...(f.Commit ? { commitSha: f.Commit } : {}),
               fingerprint: f.Fingerprint,
+              "secret/v1": findingId(f),
             },
           })),
         },
@@ -120,7 +136,7 @@ const toGitlab = (findings, meta) =>
     {
       version: "15.0.7",
       vulnerabilities: findings.map((f) => ({
-        id: uuidFrom(`${f.Fingerprint}:${f.Secret || ""}`),
+        id: uuidFrom(findingId(f)),
         name: f.Description || f.RuleID,
         description: `${f.Description || f.RuleID} detected by gitleaks rule ${f.RuleID}.`,
         severity: "Critical",

@@ -108,14 +108,21 @@ const main = (env = process.env, { stdio = "inherit", stderr = process.stderr } 
     return 2;
   }
   const workdir = input(env, "working-directory", ".");
-  const res = spawnSync(process.execPath, [CLI, ...args], { cwd: path.resolve(workdir), stdio, env });
-  const code = res.status === null ? 2 : res.status;
+  // GITLEAKS_SKIP=1 is for git hooks (often set workflow-wide for npm ci): the step must not pass without scanning.
+  const { GITLEAKS_SKIP: skip, ...childEnv } = env;
+  if (skip === "1") {
+    stderr.write("::notice::GITLEAKS_SKIP is ignored by the action. Use the step's `if:` to skip the scan.\n");
+  }
+  const res = spawnSync(process.execPath, [CLI, ...args], { cwd: path.resolve(workdir), stdio, env: childEnv });
+  let code = res.status === null ? 2 : res.status;
   let findings = [];
   try {
     findings = JSON.parse(fs.readFileSync(jsonReport, "utf8"));
   } catch {
     /* no report: the scan failed before writing one */
   }
+  // fail-on-findings decides, not a repo's "warnOnly" (.gitleaksrc/package.json), which makes the CLI exit 0.
+  if (code === 0 && findings.length) code = 1;
   fs.rmSync(tmp, { recursive: true, force: true });
   if (env.GITHUB_OUTPUT) fs.appendFileSync(env.GITHUB_OUTPUT, `findings=${findings.length}\nexit-code=${code}\n`);
   if (env.GITHUB_STEP_SUMMARY && writeSummary) fs.appendFileSync(env.GITHUB_STEP_SUMMARY, summary(findings, code));

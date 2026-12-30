@@ -20,7 +20,8 @@ const outp = paint(process.stdout);
 const STDIN_TIMEOUT_MS = 3000;
 
 // git pipes ref lines to pre-push hooks (and agents pipe hook JSON); read without hanging on a terminal.
-const readStdin = () =>
+// timeoutMs null waits for the end of input (the agent hook must never act on a payload that has not arrived yet).
+const readStdin = (timeoutMs = STDIN_TIMEOUT_MS) =>
   new Promise((resolve) => {
     if (process.stdin.isTTY) return resolve("");
     let data = "";
@@ -30,7 +31,7 @@ const readStdin = () =>
       process.stdin.pause();
       resolve(data);
     };
-    const timer = setTimeout(done, STDIN_TIMEOUT_MS);
+    const timer = timeoutMs === null ? null : setTimeout(done, timeoutMs);
     process.stdin.setEncoding("utf8");
     process.stdin.on("data", (d) => (data += d));
     process.stdin.on("end", done);
@@ -144,7 +145,7 @@ const main = async () => {
       console.log(`gitleaks engine ${await cmd.engineVersionOffline(config)}`);
       return EXIT.CLEAN;
     case "agent-hook": {
-      const res = await runAgentHook(await readStdin(), {
+      const res = await runAgentHook(await readStdin(null), {
         version: config.version,
         binaryPath: config.binaryPath,
         useSystemBinary: config.useSystemBinary,

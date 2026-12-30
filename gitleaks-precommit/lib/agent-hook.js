@@ -58,7 +58,8 @@ const proposedContents = (event, cwd = (event && event.cwd) || process.cwd()) =>
   };
   switch (event.tool_name) {
     case "Write":
-      return typeof input.content === "string" ? [{ path: file, content: input.content }] : [];
+      // `before` (the current file) lets an unrelated rewrite of a file that already holds a secret through, as Edit does.
+      return typeof input.content === "string" ? [{ path: file, content: input.content, before: readText(path.resolve(cwd, file)) }] : [];
     case "Edit":
       return typeof input.new_string === "string" ? edit([input]) : [];
     case "MultiEdit":
@@ -137,9 +138,12 @@ const blockMessage = (findings) =>
  */
 const runAgentHook = async (stdinText, scanOptions = {}) => {
   if (process.env.GITLEAKS_SKIP === "1") return { code: EXIT_ALLOW, stderr: "gitleaks-secret-scanner: GITLEAKS_SKIP=1, secret scan skipped." };
+  if (!String(stdinText || "").trim()) {
+    return { code: EXIT_BLOCK, stderr: `gitleaks-secret-scanner: no hook input arrived on stdin. The edit was blocked. ${SKIP_HINT}` };
+  }
   let event;
   try {
-    event = JSON.parse(stdinText || "{}");
+    event = JSON.parse(stdinText);
   } catch (err) {
     return { code: EXIT_BLOCK, stderr: `gitleaks-secret-scanner: could not parse hook input as JSON (${err.message}). The edit was blocked. ${SKIP_HINT}` };
   }

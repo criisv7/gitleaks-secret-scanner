@@ -31,11 +31,11 @@ inputs:
     required: false
     default: "false"
   args:
-    description: "Extra flags for gitleaks-secret-scanner (e.g. '--base origin/main --redact=50')."
+    description: "Extra flags for gitleaks-secret-scanner (e.g. '--base origin/main --redact=50'). Use fail-on-findings, not --warn-only."
     required: false
     default: ""
   fail-on-findings:
-    description: "Fail the step when secrets are found: true or false (yes/no, on/off, 1/0). Any other value fails the step."
+    description: "Fail the step when secrets are found: true or false (yes/no, on/off, 1/0). Any other value fails the step. A repository's \"warnOnly\" setting does not change this, and GITLEAKS_SKIP is ignored (use the step's if: to skip)."
     required: false
     default: "true"
   summary:

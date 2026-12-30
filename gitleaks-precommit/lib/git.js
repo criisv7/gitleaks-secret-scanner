@@ -85,6 +85,9 @@ const treeChanges = (fromTree, toTree, cwd) => {
   return out;
 };
 
+// True when a rename- and copy-detecting diff of the two trees pairs any files up.
+const hasRenames = (fromTree, toTree, cwd) => git(["diff-tree", "-r", "-z", "-M", "-C", "--diff-filter=RC", "--name-only", fromTree, toTree], { cwd }) !== "";
+
 const changedFiles = (base, head, cwd) =>
   splitZ(git(["diff", "--name-only", "-z", "--no-renames", "--diff-filter=d", base, head, "--"], { cwd }));
 
@@ -105,9 +108,9 @@ const treeEntries = (rev, cwd) => {
   return out;
 };
 
-// Writes the blobs of `files` at `rev` under destDir via one `git cat-file --batch` fed blob ids, never paths.
+// Writes the blobs of `files` at `rev` under destDir (at as(file)) via one `git cat-file --batch` fed blob ids, never paths.
 // Throws on any unexpected response, so a file is never silently left unscanned.
-const writeBlobsAt = (rev, files, destDir, cwd) => {
+const writeBlobsAt = (rev, files, destDir, cwd, as = (f) => f) => {
   const tree = treeEntries(rev, cwd);
   const todo = files.filter((f) => {
     const e = tree.get(f);
@@ -126,7 +129,7 @@ const writeBlobsAt = (rev, files, destDir, cwd) => {
     const m = nl < 0 ? null : /^([0-9a-f]+) blob (\d+)$/.exec(out.toString("utf8", pos, nl));
     const size = m ? Number(m[2]) : 0;
     if (!m || m[1] !== tree.get(file).id || nl + 1 + size > out.length) throw new Error(`git cat-file returned an unexpected response for ${JSON.stringify(file)}.`);
-    const target = path.join(destDir, file);
+    const target = path.join(destDir, as(file));
     if (!path.resolve(target).startsWith(root)) throw new Error(`Refusing to write ${JSON.stringify(file)} outside the scan folder.`);
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.writeFileSync(target, out.subarray(nl + 1, nl + 1 + size));
@@ -150,9 +153,22 @@ const blobLines = (rev, file, cwd) => {
   return lines;
 };
 
+// Text of `<rev>:<file>`, or null when it does not exist.
+const blobText = (rev, file, cwd) => tryGit(["cat-file", "blob", `${rev}:${file}`], { cwd });
+
 const hasPath = (rev, file, cwd) => tryGit(["cat-file", "-e", `${rev}:${file}`], { cwd }) !== null;
 
-const isMerge = (rev, cwd) => (tryGit(["rev-list", "--parents", "-n", "1", rev], { cwd }) || "").trim().split(/\s+/).length > 2;
+const parentsOf = (rev, cwd) => (tryGit(["rev-list", "--parents", "-n", "1", rev], { cwd }) || "").trim().split(/\s+/).slice(1);
+
+const isMerge = (rev, cwd) => parentsOf(rev, cwd).length > 1;
+
+// Merges with 3+ parents among the commits `revs` select.
+const octopusMerges = (revs, cwd) =>
+  (tryGit(["rev-list", "--parents", ...revs], { cwd }) || "")
+    .split("\n")
+    .map((l) => l.trim().split(/\s+/))
+    .filter((p) => p.length > 3)
+    .map((p) => p[0]);
 
 // git 2.36+ can diff a merge against its automatic merge result: only what the merge itself added.
 const mergeDiffOpt = (cwd) => {
@@ -193,15 +209,19 @@ module.exports = {
   indexTree,
   workingTree,
   changedFiles,
+  hasRenames,
   emptyTree,
   treeChanges,
   mergeBase,
   fetchCommit,
   writeBlobsAt,
   blobLines,
+  blobText,
   hasPath,
   mergeDiffOpt,
   isMerge,
+  parentsOf,
+  octopusMerges,
   blame,
   upstreamOf,
   commitCount,
