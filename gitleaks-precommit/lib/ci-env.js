@@ -31,7 +31,12 @@ const detectCi = ({ base, head } = {}, env = process.env) => {
     const event = readEvent(env);
     const pr = event.pull_request;
     if (pr) {
-      detected = { provider: "github", kind: "pull_request", base: nonEmpty(pr.base && pr.base.sha), baseRef: null, head: nonEmpty(env.GITHUB_SHA) || nonEmpty(pr.head && pr.head.sha) };
+      const prBase = nonEmpty(pr.base && pr.base.sha);
+      const prHead = nonEmpty(pr.head && pr.head.sha);
+      const sha = nonEmpty(env.GITHUB_SHA);
+      // pull_request_target (and similar) runs on the base branch: GITHUB_SHA is the base, so scan the PR head instead.
+      const useHead = env.GITHUB_EVENT_NAME === "pull_request_target" || (sha && sha === prBase);
+      detected = { provider: "github", kind: "pull_request", base: prBase, baseRef: null, head: (useHead && prHead) || sha || prHead };
     } else {
       const defaultBranch = event.repository && event.repository.default_branch;
       detected = {

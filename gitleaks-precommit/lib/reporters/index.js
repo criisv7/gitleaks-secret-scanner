@@ -163,11 +163,16 @@ const writeReports = (reports, findings, meta, secretOpts) => {
   });
 };
 
-// GitHub Actions workflow commands; values must escape %, CR, LF (and , : in properties).
+// Escapes C0/C1 control and bidi characters, so file names, authors and rule text cannot drive a terminal or forge lines.
+const UNSAFE_RE = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g;
+const clean = (s) => String(s === undefined || s === null ? "" : s).replace(UNSAFE_RE, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+const cleanLines = (s) => String(s === undefined || s === null ? "" : s).split(/\r?\n/).map(clean).join("\n");
+
+// GitHub Actions workflow commands; values must escape %, CR, LF (and , : in properties). Newlines survive as %0A.
 const ghEscapeData = (s) => String(s).replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A");
 const ghEscapeProp = (s) => ghEscapeData(s).replace(/:/g, "%3A").replace(/,/g, "%2C");
 
 const githubAnnotations = (findings) =>
-  findings.map((f) => `::error file=${ghEscapeProp(f.File)},line=${f.StartLine},title=${ghEscapeProp(`Secret detected: ${f.RuleID}`)}::${ghEscapeData(`${f.Description} (fingerprint ${f.Fingerprint})`)}`);
+  findings.map((f) => `::error file=${ghEscapeProp(cleanLines(f.File))},line=${f.StartLine},title=${ghEscapeProp(cleanLines(`Secret detected: ${f.RuleID}`))}::${ghEscapeData(cleanLines(`${f.Description} (fingerprint ${f.Fingerprint})`))}`);
 
-module.exports = { writeReports, prepare, redactSecret, toCsv, toJunit, toSarif, toGitlab, githubAnnotations, RENDERERS };
+module.exports = { writeReports, prepare, redactSecret, toCsv, toJunit, toSarif, toGitlab, githubAnnotations, clean, cleanLines, RENDERERS };

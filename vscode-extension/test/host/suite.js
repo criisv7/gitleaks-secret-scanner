@@ -63,6 +63,27 @@ exports.run = async () => {
   await waitFor(() => vscode.languages.getDiagnostics(doc.uri).filter((x) => x.source === "gitleaks").length === 0);
   console.log("PASS gitleaks:allow quick fix:", doc.lineAt(3).text.replace(key, "<key>"));
 
+  // A file name with spaces and shell metacharacters, and non-ASCII text before the secret.
+  const odd = path.join(ws, "my dir", "x$(touch PWNED); y.env");
+  fs.mkdirSync(path.dirname(odd), { recursive: true });
+  fs.writeFileSync(odd, "");
+  const oddDoc = await vscode.workspace.openTextDocument(odd);
+  const oddEd = await vscode.window.showTextDocument(oddDoc);
+  await oddEd.edit((b) => b.insert(new vscode.Position(0, 0), `# ünïcödé €€€ 😀 k=${key}\n`));
+  await oddDoc.save();
+  const d3 = await waitFor(() => vscode.languages.getDiagnostics(oddDoc.uri).find((x) => x.source === "gitleaks"));
+  assert.equal(oddDoc.getText(d3.range), key, `diagnostic covers exactly the secret, got "${oddDoc.getText(d3.range)}"`);
+  assert.ok(!fs.existsSync(path.join(ws, "PWNED")) && !fs.existsSync(path.join(path.dirname(odd), "PWNED")), "file name never runs as a command");
+  console.log("PASS odd file name and UTF-16 columns");
+
+  // Untitled documents are scanned from the editor's text, never reported clean unscanned.
+  const untitled = await vscode.workspace.openTextDocument({ content: `token = "${key}"\n` });
+  await vscode.window.showTextDocument(untitled);
+  await vscode.commands.executeCommand("gitleaksSecretScanner.scanFile");
+  const d4 = await waitFor(() => vscode.languages.getDiagnostics(untitled.uri).find((x) => x.source === "gitleaks"));
+  assert.equal(untitled.getText(d4.range), key);
+  console.log("PASS untitled document scanned");
+
   await vscode.commands.executeCommand("gitleaksSecretScanner.clear");
   console.log("ALL EXTENSION HOST TESTS PASSED");
 };

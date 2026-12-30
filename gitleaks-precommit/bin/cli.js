@@ -8,7 +8,7 @@ const cmd = require("../lib/commands");
 const hooks = require("../lib/hooks");
 const I = require("../lib/installer");
 const G = require("../lib/git");
-const { writeReports, prepare, githubAnnotations, RENDERERS } = require("../lib/reporters");
+const { writeReports, prepare, githubAnnotations, clean, cleanLines, RENDERERS } = require("../lib/reporters");
 const { runAgentHook } = require("../lib/agent-hook");
 const { writeBaseline } = require("../lib/findings");
 const { EXIT } = require("../lib/constants");
@@ -57,11 +57,12 @@ const printFindings = (result) => {
   }
   console.log(`${outp.red(`✖ ${findings.length} secret(s) found`)} ${meta}\n`);
   for (const f of findings) {
-    console.log(`  ${outp.bold(f.RuleID)}  ${f.Description || ""}`);
-    console.log(`  ${outp.cyan(`${f.File}:${f.StartLine}`)}`);
-    const who = [f.Commit && f.Commit.slice(0, 8), f.Author, f.Date && f.Date.slice(0, 10)].filter(Boolean).join(" · ");
+    // File, author and rule text can come from untrusted commits: never print them raw.
+    console.log(`  ${outp.bold(clean(f.RuleID))}  ${clean(f.Description)}`);
+    console.log(`  ${outp.cyan(`${clean(f.File)}:${f.StartLine}`)}`);
+    const who = [f.Commit && f.Commit.slice(0, 8), f.Author, f.Date && f.Date.slice(0, 10)].filter(Boolean).map(clean).join(" · ");
     if (who) console.log(`  ${outp.dim(who)}`);
-    console.log(`  ${outp.dim(`fingerprint ${f.Fingerprint}`)}\n`);
+    console.log(`  ${outp.dim(`fingerprint ${clean(f.Fingerprint)}`)}\n`);
   }
   if (hiddenNote) console.log(`${hiddenNote}\n`);
   console.log(outp.bold("What to do:"));
@@ -198,10 +199,10 @@ main()
   })
   .catch((e) => {
     if (e instanceof UserError) {
-      process.stderr.write(`${err.red(`✖ ${e.message}`)}\n`);
-      if (e.hint) process.stderr.write(`${e.hint.split("\n").map((l) => `  ${l}`).join("\n")}\n`);
+      process.stderr.write(`${err.red(`✖ ${cleanLines(e.message)}`)}\n`);
+      if (e.hint) process.stderr.write(`${cleanLines(e.hint).split("\n").map((l) => `  ${l}`).join("\n")}\n`);
     } else {
-      process.stderr.write(`${err.red(`✖ Unexpected error: ${e.message}`)}\n`);
+      process.stderr.write(`${err.red(`✖ Unexpected error: ${cleanLines(e.message)}`)}\n`);
       process.stderr.write(`  Run with DEBUG=1 for a stack trace, and report it at ${pkg.bugs.url}\n`);
     }
     if (process.env.DEBUG) process.stderr.write(`${e.stack}\n`);

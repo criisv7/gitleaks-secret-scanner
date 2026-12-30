@@ -5,7 +5,8 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 
-const VERSION_RE = /^v?(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$/;
+// Strict x.y.z (optional leading v): versions become cache paths, so no suffixes, slashes or dots beyond these.
+const VERSION_RE = /^v?(\d+)\.(\d+)\.(\d+)$/;
 
 const parseVersion = (v) => {
   const m = VERSION_RE.exec(String(v || "").trim());

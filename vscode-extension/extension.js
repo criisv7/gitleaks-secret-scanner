@@ -2,6 +2,7 @@
 
 const vscode = require("vscode");
 const fs = require("fs");
+const os = require("os");
 const path = require("path");
 const { spawn } = require("child_process");
 const L = require("./lib");
@@ -18,7 +19,28 @@ const running = new Map();
 
 const cfg = () => vscode.workspace.getConfiguration("gitleaksSecretScanner");
 
-const onPath = (bin) => (process.env.PATH || "").split(path.delimiter).some((dir) => dir && fs.existsSync(path.join(dir, bin)));
+// Full path of bin on PATH, or null.
+const onPath = (bin) => {
+  for (const dir of (process.env.PATH || "").split(path.delimiter)) if (dir && fs.existsSync(path.join(dir, bin))) return path.join(dir, bin);
+  return null;
+};
+
+// Text of 0-based line i of a file: the open document's, else the file on disk (for byte-to-UTF-16 columns).
+const linesOf = (file) => {
+  const doc = vscode.workspace.textDocuments.find((d) => d.uri.scheme === "file" && d.uri.fsPath === file);
+  if (doc) return (i) => (i < doc.lineCount ? doc.lineAt(i).text : undefined);
+  let lines;
+  return (i) => {
+    if (!lines) {
+      try {
+        lines = fs.readFileSync(file, "utf8").split(/\r?\n/);
+      } catch {
+        lines = [];
+      }
+    }
+    return lines[i];
+  };
+};
 
 const folderFor = (uri) => {
   const f = uri && vscode.workspace.getWorkspaceFolder(uri);
@@ -29,7 +51,8 @@ const run = (cli, args, cwd) =>
   new Promise((resolve, reject) => {
     const env = { ...process.env, NO_COLOR: "1" };
     if (cli.electronNode) env.ELECTRON_RUN_AS_NODE = "1";
-    const child = spawn(cli.command, [...cli.args, ...args], { cwd, env, shell: Boolean(cli.shell), windowsHide: true });
+    const spec = L.spawnSpec(cli, args);
+    const child = spawn(spec.command, spec.args, { ...spec.options, cwd, env, windowsHide: true });
     let stdout = "";
     let stderr = "";
     const timer = setTimeout(() => child.kill(), TIMEOUT_MS);
@@ -69,21 +92,32 @@ const notFound = async () => {
 
 const severity = () => vscode.DiagnosticSeverity[cfg().get("severity", "Error")] ?? vscode.DiagnosticSeverity.Error;
 
-const toDiagnostics = (root, file, findings) =>
+// `root` is null for in-memory documents: no .gitleaksignore quick fix for them.
+const toDiagnostics = (root, file, findings, lineAt) =>
   findings.map((f) => {
-    const r = L.findingRange(f);
+    const r = L.findingRange(f, lineAt);
     const d = new vscode.Diagnostic(new vscode.Range(r.startLine, r.startCol, r.endLine, r.endCol), L.message(f), severity());
     d.source = SOURCE;
     d.code = f.RuleID;
-    findingIndex.set(`${file}|${r.startLine}|${f.RuleID}`, { fingerprint: f.Fingerprint, root });
+    if (root) findingIndex.set(`${file}|${r.startLine}|${f.RuleID}`, { fingerprint: f.Fingerprint, root });
     return d;
   });
 
+const failed = (e) => {
+  if (e.code === "ENOENT") return notFound();
+  output.appendLine(`Scan failed: ${e.message}`);
+  vscode.window.setStatusBarMessage(`$(warning) Gitleaks: ${e.message}`, 8000);
+};
+
+const cliFor = (anchor) => L.resolveCli({ setting: cfg().get("command", ""), workspaceRoot: folderFor(anchor), onPath });
+
 const scan = async (uris, { changes = false } = {}) => {
   const anchor = uris && uris[0];
-  const cwd = folderFor(anchor) || (anchor && path.dirname(anchor.fsPath));
+  // A file outside every workspace folder is scanned from its own folder, so its repo, config and fingerprints apply.
+  const own = anchor && !changes && !vscode.workspace.getWorkspaceFolder(anchor) ? path.dirname(anchor.fsPath) : null;
+  const cwd = own || folderFor(anchor) || (anchor && path.dirname(anchor.fsPath));
   if (!cwd) return;
-  const cli = L.resolveCli({ setting: cfg().get("command", ""), workspaceRoot: folderFor(anchor), onPath });
+  const cli = cliFor(anchor);
   if (!cli) return notFound();
   const args = L.scanArgs({ files: changes ? null : uris.map((u) => u.fsPath), extra: cfg().get("args", []) });
   try {
@@ -92,12 +126,28 @@ const scan = async (uris, { changes = false } = {}) => {
     const grouped = L.byFile(root, findings, { requested: changes ? [] : uris.map((u) => u.fsPath), folders });
     if (changes) diagnostics.clear();
     else for (const u of uris) diagnostics.delete(u);
-    for (const [file, list] of grouped) diagnostics.set(vscode.Uri.file(file), toDiagnostics(root, file, list));
+    for (const [file, list] of grouped) diagnostics.set(vscode.Uri.file(file), toDiagnostics(root, file, list, linesOf(file)));
     return findings.length;
   } catch (e) {
-    if (e.code === "ENOENT") return notFound();
-    output.appendLine(`Scan failed: ${e.message}`);
-    vscode.window.setStatusBarMessage(`$(warning) Gitleaks: ${e.message}`, 8000);
+    return failed(e);
+  }
+};
+
+// Untitled and other non-file documents: scan the editor's text through a temp file.
+const scanText = async (doc) => {
+  const cli = cliFor(doc.uri);
+  if (!cli) return notFound();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gss-untitled-"));
+  const file = path.join(dir, path.basename(doc.uri.path).replace(/[^\w.-]/g, "_") || "untitled");
+  try {
+    fs.writeFileSync(file, doc.getText());
+    const { findings } = await run(cli, L.scanArgs({ files: [file], extra: cfg().get("args", []) }), folderFor(doc.uri) || dir);
+    diagnostics.set(doc.uri, toDiagnostics(null, null, findings, (i) => (i < doc.lineCount ? doc.lineAt(i).text : undefined)));
+    return findings.length;
+  } catch (e) {
+    return failed(e);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 };
 
@@ -167,8 +217,14 @@ function activate(context) {
     vscode.commands.registerCommand("gitleaksSecretScanner.scanFile", async () => {
       const ed = vscode.window.activeTextEditor;
       if (!ed) return;
-      if (ed.document.isDirty) await ed.document.save();
-      const n = await scan([ed.document.uri]);
+      const doc = ed.document;
+      let n;
+      if (doc.uri.scheme !== "file" || doc.isUntitled) n = await scanText(doc);
+      else {
+        if (doc.isDirty) await doc.save();
+        if (!fs.existsSync(doc.uri.fsPath)) return vscode.window.showWarningMessage("Gitleaks: this file is not on disk, so it was not scanned.");
+        n = await scan([doc.uri]);
+      }
       if (typeof n === "number") vscode.window.showInformationMessage(n ? `Gitleaks: ${n} possible secret(s) found.` : "Gitleaks: no secrets found.");
     }),
     vscode.commands.registerCommand("gitleaksSecretScanner.scanChanges", async () => {

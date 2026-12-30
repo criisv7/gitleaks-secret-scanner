@@ -8,6 +8,7 @@ const { Transform } = require("stream");
 const { pipeline } = require("stream/promises");
 
 const pkg = require("../package.json");
+const { UserError } = require("./util");
 
 const MAX_REDIRECTS = 5;
 const DEFAULT_TIMEOUT_MS = 30000;
@@ -22,11 +23,20 @@ const envProxyFor = (url) => {
     .filter(Boolean)
     .some((entry) => entry === "*" || host === entry.replace(/^\./, "") || host.endsWith(entry.startsWith(".") ? entry : `.${entry}`));
   if (bypass) return null;
-  const raw =
-    url.protocol === "https:"
-      ? process.env.HTTPS_PROXY || process.env.https_proxy || process.env.HTTP_PROXY || process.env.http_proxy
-      : process.env.HTTP_PROXY || process.env.http_proxy;
-  return raw ? new URL(raw) : null;
+  const names = url.protocol === "https:" ? ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"] : ["HTTP_PROXY", "http_proxy"];
+  const name = names.find((n) => process.env[n]);
+  if (!name) return null;
+  const raw = process.env[name].trim();
+  // Like curl/npm, a bare host:port means an http:// proxy.
+  const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : `http://${raw}`;
+  let proxy;
+  try {
+    proxy = new URL(withScheme);
+  } catch {
+    throw new UserError(`${name} is not a valid proxy URL: ${raw}`, `Use http://host:port, e.g. ${name}=http://proxy.example.com:3128`);
+  }
+  if (proxy.protocol !== "http:") throw new UserError(`${name} uses unsupported protocol ${proxy.protocol}`, `Only http:// proxies are supported, e.g. ${name}=http://proxy.example.com:3128`);
+  return proxy;
 };
 
 const proxyAuthHeader = (proxy) =>
@@ -92,9 +102,9 @@ const requestOnce = (url, headers, timeoutMs) =>
       handles.forEach((h) => h.destroy && h.destroy());
       reject(err);
     };
+    const proxy = envProxyFor(url);
     const dog = watchdog(timeoutMs, () => fail(new Error(`Request to ${url.host} timed out after ${timeoutMs / 1000}s without data`)));
 
-    const proxy = envProxyFor(url);
     const isHttps = url.protocol === "https:";
     const base = { method: "GET", headers: { "User-Agent": USER_AGENT, ...headers } };
 

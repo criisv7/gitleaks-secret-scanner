@@ -69,20 +69,32 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           set -euo pipefail
-          node scripts/build-platform-packages.js --set-optional-deps
-          npm publish --provenance --access public --tag "${{ steps.meta.outputs.dist-tag }}"
+          # Skip when already published, so a re-run after a later step failed can finish the release.
+          if npm view "gitleaks-secret-scanner@${{ steps.meta.outputs.version }}" version >/dev/null 2>&1; then
+            echo "gitleaks-secret-scanner@${{ steps.meta.outputs.version }} already published"
+          else
+            node scripts/build-platform-packages.js --set-optional-deps
+            npm publish --provenance --access public --tag "${{ steps.meta.outputs.dist-tag }}"
+          fi
 
       - name: GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            echo "Release $GITHUB_REF_NAME already exists"
+            exit 0
+          fi
           prerelease=""
-          [ "${{ steps.meta.outputs.dist-tag }}" != "latest" ] && prerelease="--prerelease"
+          if [ "${{ steps.meta.outputs.dist-tag }}" != "latest" ]; then prerelease="--prerelease"; fi
           gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes "See [CHANGELOG.md](https://github.com/${{ github.repository }}/blob/$GITHUB_REF_NAME/gitleaks-precommit/CHANGELOG.md)." $prerelease
 
       - name: "Move the major tag (uses: criisv7/gitleaks-secret-scanner@v3)"
         if: steps.meta.outputs.dist-tag == 'latest'
         run: |
+          set -euo pipefail
           major="v${GITHUB_REF_NAME#v}"; major="${major%%.*}"
+          # Idempotent: force-moving to the same commit again is a no-op.
           git tag -f "$major" "$GITHUB_SHA"
           git push -f origin "refs/tags/$major"

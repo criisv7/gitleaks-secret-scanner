@@ -95,32 +95,67 @@ const mergeBase = (a, b, cwd) => {
 
 const fetchCommit = (sha, cwd) => tryGit(["fetch", "--no-tags", "--quiet", "--depth=1", "origin", sha], { cwd }) !== null;
 
-// Writes `<rev>:<path>` blobs for each path under destDir in one `git cat-file --batch` call.
+// Tree entries of `rev` by path: { type, id }. -z keeps any path (even one with a newline) byte-exact.
+const treeEntries = (rev, cwd) => {
+  const out = new Map();
+  for (const rec of splitZ(git(["ls-tree", "-r", "-z", "--full-tree", rev], { cwd }))) {
+    const m = /^\d+ (\w+) ([0-9a-f]+)\t([\s\S]+)$/.exec(rec);
+    if (m) out.set(m[3], { type: m[1], id: m[2] });
+  }
+  return out;
+};
+
+// Writes the blobs of `files` at `rev` under destDir via one `git cat-file --batch` fed blob ids, never paths.
+// Throws on any unexpected response, so a file is never silently left unscanned.
 const writeBlobsAt = (rev, files, destDir, cwd) => {
-  if (files.length === 0) return [];
-  const input = files.map((f) => `${rev}:${f}`).join("\n") + "\n";
+  const tree = treeEntries(rev, cwd);
+  const todo = files.filter((f) => {
+    const e = tree.get(f);
+    if (!e) throw new Error(`${JSON.stringify(f)} is not in ${rev}.`);
+    return e.type === "blob"; // gitlinks (submodules) have no content here
+  });
+  if (todo.length === 0) return [];
+  const input = todo.map((f) => tree.get(f).id).join("\n") + "\n";
   const res = spawnSync("git", ["cat-file", "--batch"], { cwd, input, maxBuffer: MAX_BUFFER });
   if (res.status !== 0) throw new Error(`git cat-file failed: ${res.stderr.toString()}`);
   const out = res.stdout;
-  const written = [];
+  const root = path.resolve(destDir) + path.sep;
   let pos = 0;
-  for (const file of files) {
+  for (const file of todo) {
     const nl = out.indexOf(0x0a, pos);
-    const header = out.toString("utf8", pos, nl);
-    pos = nl + 1;
-    const m = /^[0-9a-f]+ (\w+) (\d+)$/.exec(header);
-    if (!m) continue; // "<obj> missing" (e.g. submodule entries)
-    const size = Number(m[2]);
-    const content = out.subarray(pos, pos + size);
-    pos += size + 1;
-    if (m[1] !== "blob") continue;
+    const m = nl < 0 ? null : /^([0-9a-f]+) blob (\d+)$/.exec(out.toString("utf8", pos, nl));
+    const size = m ? Number(m[2]) : 0;
+    if (!m || m[1] !== tree.get(file).id || nl + 1 + size > out.length) throw new Error(`git cat-file returned an unexpected response for ${JSON.stringify(file)}.`);
     const target = path.join(destDir, file);
-    if (!path.resolve(target).startsWith(path.resolve(destDir) + path.sep)) continue;
+    if (!path.resolve(target).startsWith(root)) throw new Error(`Refusing to write ${JSON.stringify(file)} outside the scan folder.`);
     fs.mkdirSync(path.dirname(target), { recursive: true });
-    fs.writeFileSync(target, content);
-    written.push(file);
+    fs.writeFileSync(target, out.subarray(nl + 1, nl + 1 + size));
+    pos = nl + 1 + size + 1;
   }
-  return written;
+  if (pos !== out.length) throw new Error("git cat-file returned more objects than requested.");
+  return todo;
+};
+
+// Lines of `<rev>:<file>` as Buffers, or null when it does not exist.
+const blobLines = (rev, file, cwd) => {
+  const buf = tryGit(["cat-file", "blob", `${rev}:${file}`], { cwd, encoding: "buffer" });
+  if (!buf) return null;
+  const lines = [];
+  for (let pos = 0; pos <= buf.length; ) {
+    const nl = buf.indexOf(0x0a, pos);
+    const end = nl < 0 ? buf.length : nl;
+    lines.push(buf.subarray(pos, end));
+    pos = end + 1;
+  }
+  return lines;
+};
+
+const hasPath = (rev, file, cwd) => tryGit(["cat-file", "-e", `${rev}:${file}`], { cwd }) !== null;
+
+// git 2.36+ can diff a merge against its automatic merge result: only what the merge itself added.
+const mergeDiffOpt = (cwd) => {
+  const m = /(\d+)\.(\d+)/.exec(tryGit(["--version"], { cwd }) || "");
+  return m && (Number(m[1]) > 2 || (Number(m[1]) === 2 && Number(m[2]) >= 36)) ? "--diff-merges=remerge" : null;
 };
 
 const blame = (rev, file, line, cwd) => {
@@ -161,6 +196,9 @@ module.exports = {
   mergeBase,
   fetchCommit,
   writeBlobsAt,
+  blobLines,
+  hasPath,
+  mergeDiffOpt,
   blame,
   upstreamOf,
   commitCount,

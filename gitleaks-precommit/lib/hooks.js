@@ -22,6 +22,25 @@ const hookBlock = (command, cdPath) => {
   return lines.join("\n") + "\n";
 };
 
+// Paths go inside "..." in sh and cmd scripts: refuse characters those would expand or end the quote on.
+const UNQUOTABLE_RE = /["$`%\\\n\r]/;
+const assertQuotable = (p) => {
+  if (UNQUOTABLE_RE.test(p)) throw new UserError(`Cannot write a hook for the folder "${p}": its name contains a quote, $, %, backtick, backslash or newline.`, "Rename the folder, or use --setup-git-hook from the repository root.");
+  return p;
+};
+
+// Removes the scanner's own block (marker, npx guard, command line) from a hook; null if it has no marker.
+const withoutOwnBlock = (content) => {
+  const lines = content.split("\n");
+  const i = lines.findIndex((l) => l.trim() === HOOK_MARKER);
+  if (i < 0) return null;
+  let n = 1;
+  if (lines[i + n] && lines[i + n].startsWith("command -v npx")) n++;
+  if (i + n < lines.length) n++;
+  lines.splice(i, n);
+  return lines.join("\n");
+};
+
 const alreadyConfigured = (content) => content.includes(HOOK_MARKER) || /^\s*(npx\s+)?gitleaks-secret-scanner\b/m.test(content);
 
 const detectPackageManager = (dir) => {
@@ -41,10 +60,17 @@ const installedHuskyVersion = (projectDir) => {
 
 const huskyBin = (projectDir) => path.join(projectDir, "node_modules", ".bin", process.platform === "win32" ? "husky.cmd" : "husky");
 
-const writeHookFile = (file, block, { shebang }) => {
+const writeHookFile = (file, block, { shebang, replace = false }) => {
   if (fs.existsSync(file)) {
     const content = fs.readFileSync(file, "utf8");
-    if (alreadyConfigured(content)) return "unchanged";
+    if (alreadyConfigured(content)) {
+      const rest = replace ? withoutOwnBlock(content) : null;
+      const next = rest === null ? content : `${rest.replace(/\n+$/, "\n")}${block}`;
+      if (next === content) return "unchanged";
+      fs.writeFileSync(file, next, { mode: 0o755 });
+      fs.chmodSync(file, 0o755);
+      return "replaced";
+    }
     fs.writeFileSync(file, `${content}${content.endsWith("\n") ? "" : "\n"}\n${block}`, { mode: 0o755 });
     fs.chmodSync(file, 0o755);
     return "appended";
@@ -81,7 +107,7 @@ const setupHusky = ({ hook = "pre-commit", command, cwd = process.cwd(), log = c
     throw new UserError(`husky ${version} is installed; gitleaks-secret-scanner 3.x supports husky 9+.`, "Upgrade husky (npm install --save-dev husky@latest), or use --setup-git-hook.");
   }
 
-  const relProject = toPosix(path.relative(root, projectDir));
+  const relProject = assertQuotable(toPosix(path.relative(root, projectDir)));
   const huskyDir = relProject ? `${relProject}/.husky` : ".husky";
   const relRoot = relProject ? toPosix(path.relative(projectDir, root)) : "";
 
@@ -89,7 +115,8 @@ const setupHusky = ({ hook = "pre-commit", command, cwd = process.cwd(), log = c
   execFileSync(huskyBin(projectDir), relProject ? [huskyDir] : [], { cwd: root, stdio: "pipe", shell: process.platform === "win32" });
 
   const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
-  const prepare = relProject ? `cd ${relRoot} && husky ${huskyDir}` : "husky";
+  // Quoted: npm runs scripts with sh (POSIX) or cmd.exe (Windows), and both split unquoted paths on spaces.
+  const prepare = relProject ? `cd "${relRoot}" && husky "${huskyDir}"` : "husky";
   pkg.scripts = pkg.scripts || {};
   if (!pkg.scripts.prepare || !pkg.scripts.prepare.includes("husky")) {
     pkg.scripts.prepare = pkg.scripts.prepare ? `${pkg.scripts.prepare} && ${prepare}` : prepare;
@@ -103,6 +130,9 @@ const setupHusky = ({ hook = "pre-commit", command, cwd = process.cwd(), log = c
   return { hookFile, status, huskyVersion: version };
 };
 
+// The hooks folder git really runs: honours core.hooksPath (~, relative paths) and worktrees.
+const hooksDirOf = (root) => G.gitPath("hooks", root);
+
 /** Writes a plain git hook (no husky, works for any language). */
 const setupGitHook = ({ hook = "pre-commit", command, cwd = process.cwd(), force = false, log = console.log } = {}) => {
   const root = G.repoRoot(cwd);
@@ -110,31 +140,29 @@ const setupGitHook = ({ hook = "pre-commit", command, cwd = process.cwd(), force
   if (hooksPathCfg && /\.husky/.test(hooksPathCfg)) {
     throw new UserError(`This repository uses husky (core.hooksPath=${hooksPathCfg}).`, "Use --setup-husky instead, so husky does not overwrite the hook.");
   }
-  const hooksDir = hooksPathCfg ? path.resolve(root, hooksPathCfg) : G.gitPath("hooks", root);
-  const hookFile = path.join(hooksDir, hook);
+  const hookFile = path.join(hooksDirOf(root), hook);
   const block = hookBlock(command || defaultCommand(hook));
-  if (fs.existsSync(hookFile) && !alreadyConfigured(fs.readFileSync(hookFile, "utf8"))) {
+  const existing = fs.existsSync(hookFile) ? fs.readFileSync(hookFile, "utf8") : null;
+  // A foreign hook, or (with --force) one that runs the scanner without our marker block, is backed up first.
+  if (existing !== null && (!alreadyConfigured(existing) || (force && withoutOwnBlock(existing) === null))) {
     if (!force) {
       throw new UserError(`${hookFile} already exists and was not created by gitleaks-secret-scanner.`, "Add the scanner command to it yourself, or re-run with --force (the old hook is saved as <hook>.backup).");
     }
     fs.renameSync(hookFile, `${hookFile}.backup`);
     log(`Saved the existing hook as ${hook}.backup.`);
   }
-  const status = writeHookFile(hookFile, block, { shebang: true });
-  log(`${status === "unchanged" ? "Already configured" : "Created"}: ${hookFile}`);
+  const status = writeHookFile(hookFile, block, { shebang: true, replace: force });
+  log(`${{ unchanged: "Already configured", replaced: "Updated" }[status] || "Created"}: ${hookFile}`);
   return { hookFile, status };
 };
 
 /** Lists hook files that run the scanner, for `--doctor`. */
 const findInstalledHooks = (root) => {
-  const dirs = new Set();
   const hooksPathCfg = (G.tryGit(["config", "--get", "core.hooksPath"], { cwd: root }) || "").trim();
-  dirs.add(G.gitPath("hooks", root));
-  if (hooksPathCfg) {
-    const abs = path.resolve(root, hooksPathCfg);
-    dirs.add(abs);
-    if (path.basename(abs) === "_") dirs.add(path.dirname(abs)); // husky v9: .husky/_ wraps .husky/<hook>
-  }
+  // Only the folder git runs hooks from counts; a hook left in .git/hooks under core.hooksPath never runs.
+  const active = hooksDirOf(root);
+  const dirs = new Set([active]);
+  if (path.basename(active) === "_") dirs.add(path.dirname(active)); // husky v9: .husky/_ wraps .husky/<hook>
   const found = [];
   for (const dir of dirs) {
     for (const hook of ["pre-commit", "pre-push"]) {

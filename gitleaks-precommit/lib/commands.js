@@ -32,14 +32,20 @@ const requireTty = (flagHint) => {
   if (!process.stdin.isTTY) throw new UserError("This command is interactive and needs a terminal.", flagHint);
 };
 
+// Scans read the config from the repository root, so that is where it goes (cwd outside a repository).
 const init = ({ cwd = process.cwd(), force = false } = {}) => {
-  const target = path.join(cwd, ".gitleaks.toml");
+  let dir = path.resolve(cwd);
+  try {
+    dir = G.repoRoot(cwd);
+  } catch {}
+  const target = path.join(dir, ".gitleaks.toml");
   if (fs.existsSync(target) && !force) {
-    out("ℹ️  .gitleaks.toml already exists (use --force to overwrite).");
-    return;
+    out(`ℹ️  ${target} already exists (use --force to overwrite).`);
+    return target;
   }
   fs.copyFileSync(path.join(__dirname, "..", "templates", "gitleaks.toml"), target);
-  out("✅ Created .gitleaks.toml (extends the rules bundled with the gitleaks engine).");
+  out(`✅ Created ${target} (extends the rules bundled with the gitleaks engine).`);
+  return target;
 };
 
 const help = () =>
@@ -85,12 +91,14 @@ Engine:
   --clean-all [--yes]            delete all cached engines
 
 Setup:
-  --init                           create .gitleaks.toml
+  --init                           create .gitleaks.toml in the repository root
   --setup-husky [--hook pre-push]  add the scanner to a husky (v9+) hook
-  --setup-git-hook [--hook ...]    add it to a plain .git/hooks hook (--force replaces)
+  --setup-git-hook [--hook ...]    add it to a plain git hook (honours core.hooksPath);
+                                   --force replaces it (a foreign hook is kept as <hook>.backup)
   --command "<cmd>"                custom hook command
   --doctor                         check installation, config, hooks and CI detection
-  --agent-hook claude              block AI agent file edits that add secrets (PreToolUse hook)
+  --agent-hook claude              block AI agent file edits that add secrets (PreToolUse hook;
+                                   blocks too if the scan cannot run, GITLEAKS_SKIP=1 skips it)
 
 Other:
   -q, --quiet  -v, --verbose  --version  --about  --help  --engine-help
@@ -98,7 +106,7 @@ Other:
 
 Environment: GITLEAKS_VERSION, GITLEAKS_BINARY, GITLEAKS_CACHE_DIR, GITLEAKS_DOWNLOAD_BASE_URL,
   GITLEAKS_HTTP_TIMEOUT_MS, GITHUB_TOKEN, HTTPS_PROXY/NO_PROXY, GITLEAKS_NO_CACHE=1,
-  GITLEAKS_SKIP=1 (skip a scan), BASE_SHA/HEAD_SHA.
+  GITLEAKS_SKIP=1 (skip a scan or agent hook), BASE_SHA/HEAD_SHA.
 
 Exit codes: 0 no secrets, 1 secrets found, 2 error.`);
 
@@ -121,7 +129,7 @@ const engineInfo = async (config) => {
 
 // Describes the engine without any network access (for --version).
 const engineVersionOffline = async (config) => {
-  const custom = config.binaryPath || process.env.GITLEAKS_BINARY;
+  const custom = process.env.GITLEAKS_BINARY;
   if (custom) return `${I.engineVersionOf(custom) || "unknown"} (custom binary ${custom})`;
   if (config.useSystemBinary) {
     const found = I.findOnPath("gitleaks");
@@ -136,6 +144,7 @@ const engineVersionOffline = async (config) => {
   }
   if (await I.platformPackageBinary(v, () => {})) return `${v} (platform package)`;
   const cached = await I.verifiedCachedBinary(v);
+  if (cached.ok && cached.unverified) return `${v} (cached, NOT verified: GITLEAKS_SKIP_CHECKSUM=1)`;
   return cached.ok ? `${v} (cached, SHA-256 verified)` : `${v} (downloaded and verified on first scan)`;
 };
 
@@ -189,6 +198,7 @@ const manageVersions = async ({ keep } = {}) => {
 
 const cleanAll = async ({ yes } = {}) => {
   const root = C.cacheDir();
+  I.cleanTempDirs(0); // leftovers from interrupted downloads
   const versions = I.listCachedVersions();
   if (!fs.existsSync(root) || versions.length === 0) {
     out("No cached gitleaks versions.");
@@ -284,8 +294,12 @@ const doctor = async (config, { cwd = process.cwd() } = {}) => {
       ? ok(`CI detected: ${ci.provider} (${ci.kind})`, `base ${ci.base || `origin/${ci.baseRef}`}, head ${ci.head || "HEAD"}`)
       : warn(`CI detected: ${ci.provider}`, "no base commit found for --diff-mode ci; set BASE_SHA");
   }
-  const proxy = envProxyFor(new URL(C.downloadBaseUrl()));
-  if (proxy) ok("Proxy", `${proxy.protocol}//${proxy.host}`);
+  try {
+    const proxy = envProxyFor(new URL(C.downloadBaseUrl()));
+    if (proxy) ok("Proxy", `${proxy.protocol}//${proxy.host}`);
+  } catch (e) {
+    bad("Proxy", e.message);
+  }
   if (process.env.GITLEAKS_DOWNLOAD_BASE_URL) ok("Download mirror", C.downloadBaseUrl());
   if (process.env.GITLEAKS_SKIP_CHECKSUM === "1") warn("GITLEAKS_SKIP_CHECKSUM=1", "downloads are not verified");
 

@@ -4,17 +4,20 @@
 #     - repo: https://github.com/criisv7/gitleaks-secret-scanner
 #       rev: v3.0.0-beta.1
 #       hooks:
-#         - id: gitleaks-secret-scanner          # staged changes, on commit
+#         - id: gitleaks-secret-scanner          # files being committed (or all files with --all-files)
 #         - id: gitleaks-secret-scanner-push     # commits being pushed, on push
 #
+# The commit hook scans the whole files pre-commit passes. On commit those are the staged files, and
+# pre-commit stashes unstaged changes first, so their content is what gets committed. `pre-commit run
+# --all-files` (and pre-commit.ci) scans every tracked file.
 # The engine is downloaded once to ~/.gitleaks-cache and checked against bundled SHA-256 checksums.
 - id: gitleaks-secret-scanner
   name: Detect secrets (gitleaks)
-  description: Scan staged changes for secrets with gitleaks.
-  entry: gitleaks-secret-scanner
+  description: Scan the files being committed (or all files with --all-files) for secrets with gitleaks.
+  entry: gitleaks-secret-scanner --
   language: node
-  pass_filenames: false
-  always_run: true
+  pass_filenames: true
+  require_serial: true
   stages: [pre-commit]
   minimum_pre_commit_version: "3.2.0"
 - id: gitleaks-secret-scanner-push

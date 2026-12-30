@@ -36,7 +36,7 @@ export interface ScanOptions {
   cwd?: string;
   /** Engine version, or "latest". Default: the pinned version of this release. */
   version?: string;
-  /** Path to a gitleaks binary to use instead of downloading one. */
+  /** Path to a gitleaks binary to use instead of downloading one (overrides GITLEAKS_BINARY). Never read from .gitleaksrc/package.json. */
   binaryPath?: string;
   /** Use gitleaks from PATH. */
   useSystemBinary?: boolean;
@@ -83,6 +83,7 @@ export interface ScanResult {
   /** True when every change was already scanned clean with the same config, so the engine did not run. */
   cached: boolean;
   configPath: string | null;
+  /** source: "platform package" | "cache" | "cache (unverified)" (GITLEAKS_SKIP_CHECKSUM=1 install) | "download" | "custom binary" | "system PATH". */
   engine: { version: string | null; binaryPath: string; source: string };
   durationMs: number;
   reportPaths?: string[];

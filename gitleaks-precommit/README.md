@@ -58,16 +58,16 @@ Exit codes: `0` no secrets, `1` secrets found, `2` error. A broken config is an 
 |---|---|---|
 | `staged` (default) | lines added in staged changes | pre-commit hooks |
 | `all` | lines added in all uncommitted changes: staged, unstaged and untracked (the index is not touched) | a check before you stage |
-| `push` | commits about to be pushed (reads git's pre-push refs) | pre-push hooks |
+| `push` | commits about to be pushed (reads git's pre-push refs), including what merge commits add (git 2.36+) | pre-push hooks |
 | `ci` | the final state of files changed between base and head | pull/merge request pipelines |
 | `history` | the whole history; `--depth <n>` limits it to the last n commits | audits, scheduled scans |
-| `files` | whole files given after `--`, also outside a git repository | editors, scripts, one-off checks |
+| `files` | whole files given after `--`, also outside a git repository (exit 2 if none of them exists) | editors, scripts, one-off checks |
 
 ```bash
 npx gitleaks-secret-scanner --diff-mode files -- .env config/settings.json
 ```
 
-**Why `ci` scans the final state:** a secret that was added and then removed inside the same pull request never reaches the target branch, so it is not reported. Use `history` mode to catch those. A missing base commit is an error with a hint (2.x silently passed).
+**Why `ci` scans the final state:** it reports what the change leaves in the code, so a secret that was added and then removed between base and head is not reported. With squash merges such a secret never reaches the target branch. With merge commits or rebase merges, and on `push` events, the intermediate commits do land in the branch history, secret included. Use `history` mode (or `push` mode in a pre-push hook) when every commit must be clean. A missing base commit is an error with a hint (2.x silently passed).
 
 **Scan cache:** in `staged` and `all` modes, a change that was already scanned clean with the same engine, config and flags is not rescanned. The cache lives in `.git/` and stores only hashes. Findings are never cached. Turn it off with `--no-cache` or `GITLEAKS_NO_CACHE=1`.
 
@@ -94,20 +94,35 @@ jobs:
           sarif_file: gitleaks-report.sarif
 ```
 
-The action scans the pull request (or the pushed commits), adds `::error` annotations on the changed lines, and writes a job summary with file, line and rule, never the secret. It needs no license key on personal or organization repositories. The default shallow checkout works: a missing base commit is fetched.
+The action scans the pull request (or the pushed commits, final state, see [Why `ci` scans the final state](#scan-modes)), adds `::error` annotations on the changed lines, and writes a job summary with file, line and rule, never the secret. It needs no license key on personal or organization repositories. The default shallow checkout works: a missing base commit is fetched.
 
 | Input | Default | |
 |---|---|---|
 | `mode` | `ci` | `ci`, `history`, `all`, `staged`, `push`, `files` |
-| `sarif` / `html` | `false` | `true` or a path |
+| `sarif` / `html` | `false` | `true` (default file name), a path, or `false` |
 | `config` / `baseline` | | paths |
 | `gitleaks-version` | pinned | a version or `latest` |
 | `args` | | extra CLI flags, e.g. `--redact=50` |
-| `fail-on-findings` | `true` | |
-| `summary` | `true` | |
+| `fail-on-findings` | `true` | `true`/`false` (also `yes`/`no`, `on`/`off`, `1`/`0`); anything else fails the step |
+| `summary` | `true` | same as `fail-on-findings` |
 | `working-directory` | `.` | |
 
 Outputs: `findings` (count) and `exit-code`.
+
+On `pull_request_target` the workflow runs on the base branch, so check out the pull request head before the scan; the action then scans the pull request's commits (`pull_request.head.sha`). Do not run the pull request's own code in such a job, as it has access to your secrets:
+
+```yaml
+on: pull_request_target
+jobs:
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: criisv7/gitleaks-secret-scanner@v3.0.0-beta.1
+```
 
 You can also call the CLI directly: `npx gitleaks-secret-scanner@beta --diff-mode ci`.
 
@@ -166,7 +181,7 @@ npx gitleaks-secret-scanner --setup-git-hook                  # .git/hooks/pre-c
 npx gitleaks-secret-scanner --setup-git-hook --hook pre-push
 ```
 
-An existing hook is left alone unless you pass `--force`, which saves it as `.backup`. Use `--command "<cmd>"` to change what the hook runs.
+An existing hook is left alone unless you pass `--force`, which saves it as `.backup` (the scanner's own hook is simply rewritten). Use `--command "<cmd>"` to change what the hook runs. `--setup-git-hook` and `--doctor` follow `core.hooksPath` (including `~`).
 
 ### pre-commit framework
 
@@ -176,9 +191,11 @@ repos:
   - repo: https://github.com/criisv7/gitleaks-secret-scanner
     rev: v3.0.0-beta.1
     hooks:
-      - id: gitleaks-secret-scanner        # staged changes, on commit
+      - id: gitleaks-secret-scanner        # files being committed, on commit
       - id: gitleaks-secret-scanner-push   # pushed commits: pre-commit install --hook-type pre-push
 ```
+
+The commit hook scans the whole files pre-commit passes to it. On commit these are the staged files (pre-commit stashes unstaged changes first, so the staged content is what gets scanned). `pre-commit run --all-files` and pre-commit.ci scan every tracked file, and `pre-commit run --files <paths>` scans those files.
 
 ### GUI git clients
 
@@ -209,7 +226,9 @@ Coding agents write files without going through `git commit`. The agent hook che
 }
 ```
 
-A blocked edit returns exit code 2 with the file, line and rule (never the secret), so the agent can use an environment variable instead. Your `.gitleaks.toml`, `.gitleaksignore` and `gitleaks:allow` comments apply.
+A blocked edit returns exit code 2 with the file, line and rule (never the secret), so the agent can use an environment variable instead. The hook **fails closed**: an engine or config error, or a write payload it cannot read, also blocks the edit (exit 2). `GITLEAKS_SKIP=1` skips it.
+
+Your `.gitleaks.toml` and `gitleaks:allow` comments apply. `.gitleaksignore` fingerprints apply to real lines of files inside the repository (an edit is applied to the current file before scanning); for snippets that are not a file in the repository, only `gitleaks:allow` works.
 
 ## VS Code
 
@@ -276,9 +295,9 @@ Settings are read in this order, first wins: command-line flags, environment var
 }
 ```
 
-Other keys: `ignorePath`, `depth`, `base`, `head`, `includeSecrets`, `useSystemBinary`, `binaryPath`, `annotations`, and the 2.x keys `htmlReport`, `reportFormat`, `reportPath`. Unknown keys produce a warning.
+Other keys: `ignorePath`, `depth`, `base`, `head`, `includeSecrets`, `useSystemBinary`, `annotations`, and the 2.x keys `htmlReport`, `reportFormat`, `reportPath`. Unknown keys produce a warning; a value of the wrong type (for example `"warnOnly": "false"`) is an error (exit 2).
 
-The gitleaks rules live in `.gitleaks.toml` (also `gitleaks.toml` or `.gitleaks/config.toml`). `npx gitleaks-secret-scanner --init` creates one that extends the default rules. Flags the wrapper does not know are passed to gitleaks, for example `--enable-rule aws-access-token` or `--max-decode-depth 3`. Flags that would change what is scanned (`--source`, `--log-opts`, `--no-git`, `--staged`, `--exit-code`) are managed by the wrapper.
+The gitleaks rules live in `.gitleaks.toml` (also `gitleaks.toml` or `.gitleaks/config.toml`). `npx gitleaks-secret-scanner --init` creates one in the repository root that extends the default rules, and prints its path. Flags the wrapper does not know are passed to gitleaks, for example `--enable-rule aws-access-token` or `--max-decode-depth 3`. Flags that would change what is scanned (`--source`, `--log-opts`, `--no-git`, `--staged`, `--exit-code`) are managed by the wrapper.
 
 | Environment variable | |
 |---|---|
@@ -299,7 +318,7 @@ The gitleaks rules live in `.gitleaks.toml` (also `gitleaks.toml` or `.gitleaks/
 
 Each release pins a gitleaks version (8.30.1 for 3.0.0-beta.1) and bundles its SHA-256 checksums. The engine is found in this order:
 
-1. `GITLEAKS_BINARY` or `binaryPath`, or gitleaks on `PATH` with `--use-system-binary`
+1. `GITLEAKS_BINARY` (a `binaryPath` in `.gitleaksrc`/`package.json` is ignored: repository files cannot choose the executable), or gitleaks on `PATH` with `--use-system-binary`
 2. the `@gitleaks-secret-scanner/<platform>-<arch>` package that npm installs as an optional dependency (macOS, Linux and Windows on x64 and arm64, plus 32-bit Linux/Windows and Linux armv7)
 3. `~/.gitleaks-cache/v<version>/`, re-hashed on every use (about 20 ms)
 4. a download from the gitleaks GitHub releases, checked against the bundled checksum

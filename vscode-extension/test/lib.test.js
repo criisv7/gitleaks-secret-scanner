@@ -9,11 +9,11 @@ const { spawnSync } = require("child_process");
 const L = require("../lib");
 
 test("resolveCli: setting, then workspace install, then PATH, else null", () => {
-  assert.deepEqual(L.resolveCli({ setting: " npx gitleaks-secret-scanner@beta " }), { command: "npx gitleaks-secret-scanner@beta", args: [], shell: true });
+  assert.deepEqual(L.resolveCli({ setting: " npx gitleaks-secret-scanner@beta ", platform: "linux" }), { command: "npx", args: ["gitleaks-secret-scanner@beta"] });
   const local = L.resolveCli({ setting: "", workspaceRoot: "/w", exists: (p) => p === path.join("/w", "node_modules", "gitleaks-secret-scanner", "bin", "cli.js") });
   assert.equal(local.command, process.execPath);
   assert.equal(local.electronNode, true);
-  assert.equal(L.resolveCli({ workspaceRoot: "/w", exists: () => false, onPath: () => true }).args.length, 0);
+  assert.equal(L.resolveCli({ workspaceRoot: "/w", exists: () => false, onPath: () => "/bin/gitleaks-secret-scanner", platform: "linux" }).args.length, 0);
   assert.equal(L.resolveCli({ workspaceRoot: "/w", exists: () => false, onPath: () => false }), null);
 });
 

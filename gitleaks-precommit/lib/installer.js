@@ -19,7 +19,48 @@ const assetName = (version, platform = process.platform, arch = process.arch) =>
   return `gitleaks_${version}_${osName}_${archName}.${osName === "windows" ? "zip" : "tar.gz"}`;
 };
 
-const versionDir = (version) => path.join(C.cacheDir(), `v${version}`);
+const TMP_PREFIX = ".tmp-v";
+const STALE_TMP_MS = 30 * 60 * 1000;
+
+// Cache path for a version; refuses anything that is not plain x.y.z or that would land outside the cache.
+const versionDir = (version) => {
+  if (!/^\d+\.\d+\.\d+$/.test(String(version))) throw new UserError(`Invalid gitleaks version "${version}".`, 'Use a version like 8.30.1, or "latest".');
+  const root = path.resolve(C.cacheDir());
+  const dir = path.resolve(root, `v${version}`);
+  if (path.dirname(dir) !== root) throw new UserError(`Refusing cache path outside ${root}: ${dir}`);
+  return dir;
+};
+
+// Bundled SHA-256 of the extracted binary for this version/platform, if known.
+const knownBinarySha = (version) => {
+  try {
+    return (C.KNOWN_BINARY_SHA256[version] || {})[assetName(version)] || null;
+  } catch {
+    return null;
+  }
+};
+
+// Removes .tmp-v* download dirs older than maxAgeMs (left behind by interrupted installs).
+const cleanTempDirs = (maxAgeMs = STALE_TMP_MS) => {
+  const root = C.cacheDir();
+  let removed = 0;
+  let entries = [];
+  try {
+    entries = fs.readdirSync(root, { withFileTypes: true });
+  } catch {
+    return 0;
+  }
+  for (const e of entries) {
+    if (!e.isDirectory() || !e.name.startsWith(TMP_PREFIX)) continue;
+    const p = path.join(root, e.name);
+    try {
+      if (maxAgeMs > 0 && Date.now() - fs.statSync(p).mtimeMs < maxAgeMs) continue;
+      fs.rmSync(p, { recursive: true, force: true });
+      removed++;
+    } catch {}
+  }
+  return removed;
+};
 
 const parseChecksums = (text) => {
   const map = {};
@@ -47,21 +88,49 @@ const readMarker = (dir) => {
   }
 };
 
-// A cached binary is trusted only if it carries our marker and still hashes to the recorded value.
+// A cached binary is trusted only if it carries our marker and still hashes to the recorded value,
+// and to the bundled KNOWN_BINARY_SHA256 when one exists (the marker alone could be planted).
+// Installs made with GITLEAKS_SKIP_CHECKSUM=1 are reused only while that variable is still set, flagged unverified.
 const verifiedCachedBinary = async (version) => {
   const dir = versionDir(version);
   const bin = path.join(dir, C.binaryName());
   const marker = readMarker(dir);
   if (!marker || !fs.existsSync(bin)) return { bin, ok: false, reason: marker ? "binary missing" : "not verified by 3.x" };
   const actual = await sha256File(bin);
-  return actual === marker.binarySha256 ? { bin, ok: true, marker } : { bin, ok: false, reason: "binary hash changed since install" };
+  if (actual !== marker.binarySha256) return { bin, ok: false, reason: "binary hash changed since install" };
+  const known = knownBinarySha(version);
+  if (known) return actual === known ? { bin, ok: true, marker, unverified: false } : { bin, ok: false, reason: "binary does not match the bundled SHA-256" };
+  if (marker.checksumSkipped) {
+    return process.env.GITLEAKS_SKIP_CHECKSUM === "1"
+      ? { bin, ok: true, marker, unverified: true }
+      : { bin, ok: false, reason: "installed with GITLEAKS_SKIP_CHECKSUM=1, never verified" };
+  }
+  return { bin, ok: true, marker, unverified: false };
+};
+
+// Removes `dir` if the process is interrupted, then re-raises the signal.
+const cleanupOnSignal = (dir) => {
+  const handlers = ["SIGINT", "SIGTERM"].map((sig) => {
+    const h = () => {
+      fs.rmSync(dir, { recursive: true, force: true });
+      off();
+      process.kill(process.pid, sig);
+    };
+    process.once(sig, h);
+    return [sig, h];
+  });
+  const off = () => handlers.forEach(([sig, h]) => process.removeListener(sig, h));
+  return off;
 };
 
 const installVersion = async (version, log = () => {}) => {
   const asset = assetName(version);
   const root = C.cacheDir();
+  const target = versionDir(version);
   fs.mkdirSync(root, { recursive: true });
-  const tmp = fs.mkdtempSync(path.join(root, `.tmp-v${version}-`));
+  cleanTempDirs();
+  const tmp = fs.mkdtempSync(path.join(root, `${TMP_PREFIX}${version}-`));
+  const offSignal = cleanupOnSignal(tmp);
   try {
     const archivePath = path.join(tmp, asset);
     const url = `${C.downloadBaseUrl()}/v${version}/${asset}`;
@@ -79,7 +148,8 @@ const installVersion = async (version, log = () => {}) => {
     }
 
     const archiveSha = await sha256File(archivePath);
-    if (process.env.GITLEAKS_SKIP_CHECKSUM === "1") {
+    const skipped = process.env.GITLEAKS_SKIP_CHECKSUM === "1";
+    if (skipped) {
       log("⚠️  GITLEAKS_SKIP_CHECKSUM=1: the downloaded archive was NOT verified.");
     } else {
       let expected;
@@ -101,16 +171,23 @@ const installVersion = async (version, log = () => {}) => {
     }
 
     const binary = extractEntry(archivePath, C.binaryName());
+    const known = knownBinarySha(version);
+    if (known && sha256(binary) !== known) {
+      throw new UserError(`The gitleaks ${version} binary does not match the bundled SHA-256.`, "The download was corrupted or tampered with and has been discarded.");
+    }
     const stage = path.join(tmp, "v");
     fs.mkdirSync(stage);
     const binPath = path.join(stage, C.binaryName());
     fs.writeFileSync(binPath, binary, { mode: 0o755 });
     fs.writeFileSync(
       path.join(stage, MARKER),
-      JSON.stringify({ version, asset, archiveSha256: archiveSha, binarySha256: sha256(binary), verifiedAt: new Date().toISOString() }, null, 2),
+      JSON.stringify(
+        { version, asset, archiveSha256: archiveSha, binarySha256: sha256(binary), ...(skipped && !known ? { checksumSkipped: true } : { verifiedAt: new Date().toISOString() }) },
+        null,
+        2,
+      ),
     );
 
-    const target = versionDir(version);
     const raced = await verifiedCachedBinary(version);
     if (raced.ok) return raced.bin; // installed by a concurrent process meanwhile
     try {
@@ -123,6 +200,7 @@ const installVersion = async (version, log = () => {}) => {
     }
     return path.join(target, C.binaryName());
   } finally {
+    offSignal();
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 };
@@ -136,14 +214,17 @@ const networkHint = () =>
 
 const fetchLatestVersion = async () => {
   const release = await http.getJson(`${C.GITHUB_API_BASE_URL}/repos/gitleaks/gitleaks/releases/latest`, { timeoutMs: 10000 });
-  return normalizeVersion(release.tag_name);
+  const v = normalizeVersion(release && release.tag_name);
+  if (!isValidVersion(v)) throw new Error(`unexpected release tag "${release && release.tag_name}"`);
+  return v;
 };
 
 const fetchAvailableVersions = async (limit = 20) => {
   const releases = await http.getJson(`${C.GITHUB_API_BASE_URL}/repos/gitleaks/gitleaks/releases?per_page=${limit}`, { timeoutMs: 10000 });
   return releases
     .filter((r) => !r.prerelease && !r.draft)
-    .map((r) => ({ version: normalizeVersion(r.tag_name), published: r.published_at }));
+    .map((r) => ({ version: normalizeVersion(r.tag_name), published: r.published_at }))
+    .filter((r) => isValidVersion(r.version));
 };
 
 const listCachedVersions = () => {
@@ -151,7 +232,7 @@ const listCachedVersions = () => {
   if (!fs.existsSync(root)) return [];
   return fs
     .readdirSync(root)
-    .filter((d) => /^v\d+\.\d+\.\d+/.test(d))
+    .filter((d) => /^v\d+\.\d+\.\d+$/.test(d))
     .map((d) => d.slice(1))
     .sort((a, b) => compareVersions(b, a));
 };
@@ -194,19 +275,14 @@ const resolveVersion = async (requested, log = () => {}) => {
     }
   }
   const v = normalizeVersion(requested);
-  if (!isValidVersion(v)) throw new UserError(`Invalid gitleaks version "${requested}".`, 'Use a version like 8.30.1, or "latest".');
+  if (!/^\d+\.\d+\.\d+$/.test(v)) throw new UserError(`Invalid gitleaks version "${requested}".`, 'Use a version like 8.30.1, or "latest".');
   return v;
 };
 
 // Binary from the optional @gitleaks-secret-scanner/<platform>-<arch> package, trusted only if it
 // hashes to the value embedded in this package for that engine version.
 const platformPackageBinary = async (version, log) => {
-  let expected;
-  try {
-    expected = (C.KNOWN_BINARY_SHA256[version] || {})[assetName(version)];
-  } catch {
-    return null;
-  }
+  const expected = knownBinarySha(version);
   if (!expected) return null;
   let manifest;
   try {
@@ -243,7 +319,7 @@ const resolveEngine = async ({ version, binaryPath, useSystemBinary, log = () =>
   const bundled = await platformPackageBinary(resolved, log);
   if (bundled) return { binaryPath: bundled, version: resolved, source: "platform package" };
   const cached = await verifiedCachedBinary(resolved);
-  if (cached.ok) return { binaryPath: cached.bin, version: resolved, source: "cache" };
+  if (cached.ok) return { binaryPath: cached.bin, version: resolved, source: cached.unverified ? "cache (unverified)" : "cache" };
   if (fs.existsSync(versionDir(resolved))) log(`Re-installing cached gitleaks ${resolved} (${cached.reason}).`);
   const installed = await installVersion(resolved, log);
   return { binaryPath: installed, version: resolved, source: "download" };
@@ -251,6 +327,7 @@ const resolveEngine = async ({ version, binaryPath, useSystemBinary, log = () =>
 
 const removeCachedVersion = (version) => {
   const dir = versionDir(normalizeVersion(version));
+  cleanTempDirs();
   if (!fs.existsSync(dir)) return false;
   fs.rmSync(dir, { recursive: true, force: true });
   return true;
@@ -280,5 +357,6 @@ module.exports = {
   engineVersionOf,
   findOnPath,
   versionDir,
+  cleanTempDirs,
   MARKER,
 };

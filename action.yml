@@ -7,7 +7,7 @@ branding:
 
 inputs:
   mode:
-    description: "What to scan: ci (changes in this PR/push, default), history, all, staged, push, files."
+    description: "What to scan: ci (changes in this PR/push, default), history, all, staged, push, files. On pull_request_target, check out github.event.pull_request.head.sha first: ci then scans the PR head."
     required: false
     default: "ci"
   gitleaks-version:
@@ -23,11 +23,11 @@ inputs:
     required: false
     default: ""
   sarif:
-    description: "Write a SARIF report for GitHub code scanning: 'true' (gitleaks-report.sarif) or a path."
+    description: "Write a SARIF report for GitHub code scanning: 'true' (gitleaks-report.sarif), a path, or 'false'."
     required: false
     default: "false"
   html:
-    description: "Write an HTML report: 'true' (gitleaks-report.html) or a path."
+    description: "Write an HTML report: 'true' (gitleaks-report.html), a path, or 'false'."
     required: false
     default: "false"
   args:
@@ -35,11 +35,11 @@ inputs:
     required: false
     default: ""
   fail-on-findings:
-    description: "Fail the step when secrets are found."
+    description: "Fail the step when secrets are found: true or false (yes/no, on/off, 1/0). Any other value fails the step."
     required: false
     default: "true"
   summary:
-    description: "Write a job summary (file, line and rule only; never the secret)."
+    description: "Write a job summary (file, line and rule only; never the secret): true or false."
     required: false
     default: "true"
   working-directory:

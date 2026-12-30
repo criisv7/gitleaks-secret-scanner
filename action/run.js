@@ -41,7 +41,23 @@ const input = (env, name, fallback = "") => {
   return v === undefined || v === "" ? fallback : v.trim();
 };
 
-const bool = (v) => /^(true|1|yes)$/i.test(String(v));
+const TRUE = /^(true|yes|on|1)$/i;
+const FALSE = /^(false|no|off|0)$/i;
+
+/** Strict boolean input: true/false/yes/no/on/off/1/0, anything else is an error (never fail open). */
+const bool = (env, name, fallback) => {
+  const v = input(env, name, fallback);
+  if (TRUE.test(v)) return true;
+  if (FALSE.test(v)) return false;
+  throw new Error(`Input "${name}" must be true or false, got "${v}".`);
+};
+
+/** Report input: off (false/no/off/0/empty), on (true/yes/on/1: the default file name) or a path. */
+const report = (env, name, defaultFile) => {
+  const v = input(env, name);
+  if (!v || FALSE.test(v)) return null;
+  return TRUE.test(v) ? defaultFile : v;
+};
 
 /** Builds the CLI argv from action inputs. */
 const buildArgs = (env, jsonReport) => {
@@ -54,21 +70,24 @@ const buildArgs = (env, jsonReport) => {
   if (config) args.push("--config", config);
   const baseline = input(env, "baseline");
   if (baseline) args.push("--baseline-path", baseline);
-  const sarif = input(env, "sarif");
-  if (sarif && !/^false$/i.test(sarif)) args.push("--report", `sarif=${bool(sarif) ? "gitleaks-report.sarif" : sarif}`);
-  const html = input(env, "html");
-  if (html && !/^false$/i.test(html)) args.push("--report", `html=${bool(html) ? "gitleaks-report.html" : html}`);
+  const sarif = report(env, "sarif", "gitleaks-report.sarif");
+  if (sarif) args.push("--report", `sarif=${sarif}`);
+  const html = report(env, "html", "gitleaks-report.html");
+  if (html) args.push("--report", `html=${html}`);
   args.push(...splitArgs(input(env, "args")));
   return args;
 };
 
-const esc = (s) => String(s).replace(/\|/g, "\\|").replace(/[\r\n]+/g, " ");
+// Entity-encodes everything but plain characters, so names cannot inject Markdown, HTML or table cells.
+const esc = (s) => String(s).replace(/[\r\n]+/g, " ").replace(/[^A-Za-z0-9 .\/-]/gu, (c) => `&#${c.codePointAt(0)};`);
+// A code span unless the name holds characters that could close it or split the table row.
+const fileCell = (name) => (/[`|\\\r\n]/.test(String(name)) ? `<code>${esc(name)}</code>` : `\`${name}\``);
 
 /** Markdown job summary: locations and rules only, never secrets. */
 const summary = (findings, code) => {
   if (code === 2) return "### 🔐 Secret scan\n\n⚠️ The scan failed. See the job log.\n";
   if (!findings.length) return "### 🔐 Secret scan\n\n✅ No secrets found.\n";
-  const rows = findings.slice(0, 100).map((f) => `| \`${esc(f.File)}\` | ${f.StartLine} | ${esc(f.RuleID)} |`);
+  const rows = findings.slice(0, 100).map((f) => `| ${fileCell(f.File)} | ${Number(f.StartLine) || ""} | ${esc(f.RuleID)} |`);
   const more = findings.length > 100 ? `\n…and ${findings.length - 100} more.\n` : "";
   return `### 🔐 Secret scan\n\n❌ ${findings.length} secret(s) found. Remove and rotate them, or add a \`gitleaks:allow\` comment for false positives.\n\n| File | Line | Rule |\n|---|---|---|\n${rows.join("\n")}\n${more}`;
 };
@@ -77,9 +96,14 @@ const main = (env = process.env, { stdio = "inherit", stderr = process.stderr } 
   const tmp = fs.mkdtempSync(path.join(env.RUNNER_TEMP || os.tmpdir(), "gss-action-"));
   const jsonReport = path.join(tmp, "report.json");
   let args;
+  let failOnFindings;
+  let writeSummary;
   try {
     args = buildArgs(env, jsonReport);
+    failOnFindings = bool(env, "fail-on-findings", "true");
+    writeSummary = bool(env, "summary", "true");
   } catch (e) {
+    fs.rmSync(tmp, { recursive: true, force: true });
     stderr.write(`::error::${e.message}\n`);
     return 2;
   }
@@ -94,11 +118,11 @@ const main = (env = process.env, { stdio = "inherit", stderr = process.stderr } 
   }
   fs.rmSync(tmp, { recursive: true, force: true });
   if (env.GITHUB_OUTPUT) fs.appendFileSync(env.GITHUB_OUTPUT, `findings=${findings.length}\nexit-code=${code}\n`);
-  if (env.GITHUB_STEP_SUMMARY && bool(input(env, "summary", "true"))) fs.appendFileSync(env.GITHUB_STEP_SUMMARY, summary(findings, code));
-  if (code === 1 && !bool(input(env, "fail-on-findings", "true"))) return 0;
+  if (env.GITHUB_STEP_SUMMARY && writeSummary) fs.appendFileSync(env.GITHUB_STEP_SUMMARY, summary(findings, code));
+  if (code === 1 && !failOnFindings) return 0;
   return code;
 };
 
 if (require.main === module) process.exitCode = main();
 
-module.exports = { splitArgs, buildArgs, summary, main };
+module.exports = { splitArgs, buildArgs, summary, main, bool };

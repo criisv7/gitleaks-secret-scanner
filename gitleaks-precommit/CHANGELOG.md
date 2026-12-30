@@ -18,7 +18,7 @@ These fixes were planned as a 2.1.2 hotfix; they ship in 3.0.0-beta.1 instead, s
 - **CI mode with no base commit passed silently.** It is now an error with a hint.
 - **HTML report escaping did nothing**, so report content could inject markup. Everything is escaped and the report ships a strict Content-Security-Policy.
 - **`-f sarif -r file` wrote JSON.** Report formats now match what was asked for.
-- **Columns were off by one** after the first line of a file (gitleaks counts the newline), so SARIF regions, annotations and editor highlights pointed one character too far. Columns are now 1-based on every line.
+- **Columns were off by one** after the first line of a file (gitleaks counts the newline), so SARIF regions, annotations and editor highlights pointed one character too far. Columns are now 1-based on every line, including the first added line of a change.
 
 ### Added
 - **Scan modes:** `all` (staged, unstaged and untracked, without touching the index), `push` (commits being pushed, for pre-push hooks), `history --depth <n>`, and `files` (whole files after `--`, also outside git).
@@ -46,8 +46,27 @@ These fixes were planned as a 2.1.2 hotfix; they ship in 3.0.0-beta.1 instead, s
 - **The engine is pinned and checksum-verified.** Each release pins a gitleaks version (8.30.1) and bundles the SHA-256 checksums of its release assets and binaries. Cached binaries are re-hashed on every use; a tampered or truncated download is refused. Other versions are checked against the release's checksums file.
 - **No install scripts and no runtime dependencies.** `postinstall`/`preuninstall` are gone, and so are axios, fs-extra, tar, unzipper and toml.
 - **Reports redact secrets by default.**
+- **`.gitleaksrc` / `package.json` values are type-checked.** A wrong type or range (`"warnOnly": "false"`, a negative `redactPercent`, an unknown `diffMode`) is an error (exit 2) naming the key, instead of silently changing behaviour.
+- **Stray arguments are an error** (exit 2) instead of being passed to gitleaks: use `--redact=50`, and `--diff-mode files -- <paths>` for files. Values after engine flags (`--log-level debug`) and engine subcommands still pass through.
+- **gitleaks versions must be plain `x.y.z`** (optionally `v`-prefixed) or `latest`, from every source.
+- **The pre-commit framework hook scans whole files** that pre-commit passes (the staged files on commit), so `pre-commit run --all-files`, `--files` and pre-commit.ci really scan. A staged file that already holds an old, un-ignored secret now blocks the commit.
+- **The AI agent hook fails closed:** engine or config errors and unreadable write payloads block the edit (exit 2). `GITLEAKS_SKIP=1` skips it. `.gitleaksignore` entries match real file lines (edits are applied to the file before scanning) and never apply to files outside the repository; secrets already in a file no longer block unrelated edits.
+- **GitHub Action yes/no inputs are strict:** `fail-on-findings` and `summary` accept true/false, yes/no, on/off, 1/0; anything else fails the step. `sarif`/`html` accept false/no/off/0 to disable.
+- **`--init` writes `.gitleaks.toml` to the repository root**; `--setup-git-hook` and `--doctor` use the hooks folder git really runs (`core.hooksPath`, including `~`); `--setup-git-hook --force` rewrites the scanner's own hook.
+- `HTTPS_PROXY=host:port` is read as `http://host:port`; an invalid proxy value is an error naming the variable.
+- Merge commits are scanned in `push` and `history` modes (git 2.36+, `--diff-merges=remerge`).
+- In `files` mode, outside-repo files that share a name are all scanned and shown by full path, and naming only missing files is an error (exit 2).
+- Relative `configPath`, `ignorePath` and `baselinePath` from a root `.gitleaksrc` work from sub-folders.
 
 ### Security
+- **A repository can no longer choose the executable.** `binaryPath` in `.gitleaksrc` / `package.json` is ignored with a warning (use `GITLEAKS_BINARY`), and a crafted `version` such as `8.30.1/../../x` can no longer point outside the cache to a binary committed in the repo.
+- Cached binaries are always checked against the bundled SHA-256 when one exists. Installs made with `GITLEAKS_SKIP_CHECKSUM=1` are marked unverified and re-downloaded with verification once the variable is unset.
+- `--diff-mode ci` can't be blinded by a file name containing a newline; any unexpected git response is an engine error (exit 2).
+- In `files` mode a scanned file named `.gitleaks.toml` can never become the engine config.
+- The scan cache is invalidated when an `[extend] path` file or the `GITLEAKS_CONFIG` file changes.
+- Control and bidi characters in file names, authors and rule text are escaped in terminal output, GitHub annotations and the Action job summary (Markdown/HTML injection).
+- On `pull_request_target` the Action scans the PR head instead of the base branch.
+- The VS Code extension runs the CLI without a shell, so file names can't inject commands.
 - `GITHUB_TOKEN` is only sent to `api.github.com`; HTTPS-to-HTTP redirects are refused.
 - CSV reports are safe against formula injection; the HTML report runs one hashed inline script under a strict CSP.
 - Console output never prints secrets, and the gitleaks engine's own stdout (which can contain them with `-v`) is never shown.
@@ -68,6 +87,8 @@ Most projects only need `npm i -D gitleaks-secret-scanner@beta`. Check these:
 | husky v4–v8 | husky v9+ only | upgrade husky, or use `--setup-git-hook` |
 | Unknown `.gitleaksrc` keys (`verbosity`, `exclusions`, ...) ignored silently | ignored with a warning | remove them; use `.gitleaks.toml` allowlists for exclusions |
 | Hooks generated by 2.x | still work | re-run `--setup-husky` to get the `npx` PATH check |
+| `binaryPath` in `.gitleaksrc` / `package.json` | ignored with a warning | set `GITLEAKS_BINARY` |
+| Loosely typed `.gitleaksrc` values (`"true"` strings) | exit code 2 | use real JSON booleans and numbers |
 
 The `.gitleaksrc` keys `version`, `htmlReport`, `reportFormat` and `reportPath`, a top-level `version` in `.gitleaks.toml`, `-f`/`-r`, `--html-report`, `--select-version`, `--manage-versions` and `--clean-all` keep working.
 

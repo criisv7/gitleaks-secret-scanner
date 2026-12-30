@@ -9,16 +9,35 @@ const COMMIT_RE = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i;
 
 const fingerprintOf = (f) => `${f.Commit ? `${f.Commit}:` : ""}${f.File}:${f.RuleID}:${f.StartLine}`;
 
-// Makes paths repo-relative/posix and drops data that belongs to throwaway scan commits.
-const normalize = (findings, { stripCommit = false, pathPrefix = null } = {}) =>
+// How far gitleaks' StartColumn is past the real one (0 or 1), checked against the line's bytes; null if unknown.
+// gitleaks counts the newline before a line inside its fragment: every line after the first of a file (dir targets)
+// or of a diff hunk (git targets), so the first added line of a hunk is already 1-based.
+const columnShift = (line, f) => {
+  const match = Buffer.from(String(f.Match || "").split("\n")[0]);
+  if (!line || !match.length || !(f.StartColumn >= 1)) return null;
+  const order = f.StartLine > 1 ? [1, 0] : [0, 1];
+  const d = order.find((s) => f.StartColumn - 1 - s >= 0 && line.indexOf(match, f.StartColumn - 1 - s) === f.StartColumn - 1 - s);
+  return d === undefined ? null : d;
+};
+
+// Makes paths repo-relative/posix, columns 1-based, and drops data that belongs to throwaway scan commits.
+// lineOf(raw) returns the finding's source line (Buffer) to verify columns; rename(file) maps scan paths to display paths.
+const normalize = (findings, { stripCommit = false, pathPrefix = null, lineOf = null, rename = null } = {}) =>
   findings.map((raw) => {
     const f = { ...raw };
     let file = String(f.File || "");
     if (pathPrefix && path.isAbsolute(file)) file = path.relative(pathPrefix, file);
     f.File = toPosix(file).replace(/^\.\//, "");
-    // gitleaks counts the preceding newline in columns after line 1 (8.18 to 8.30 at least): make them 1-based.
-    if (f.StartLine > 1 && f.StartColumn > 1) f.StartColumn -= 1;
-    if (f.EndLine > 1 && f.EndColumn > 1) f.EndColumn -= 1;
+    if (rename) f.File = rename(f.File);
+    const d = lineOf ? columnShift(lineOf(raw), f) : null;
+    if (d !== null) {
+      f.StartColumn -= d;
+      if (f.EndLine === f.StartLine) f.EndColumn -= d;
+      else if (f.EndLine > 1 && f.EndColumn > 1) f.EndColumn -= 1;
+    } else {
+      if (f.StartLine > 1 && f.StartColumn > 1) f.StartColumn -= 1;
+      if (f.EndLine > 1 && f.EndColumn > 1) f.EndColumn -= 1;
+    }
     if (stripCommit) {
       for (const k of ["Commit", "Author", "Email", "Date", "Message", "Link"]) delete f[k];
     }

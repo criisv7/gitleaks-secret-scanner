@@ -4,7 +4,7 @@ const fs = require("fs");
 const path = require("path");
 
 const { DIFF_MODES, OUTPUT_FORMATS, REPORT_FORMATS, DEFAULT_BASELINE_PATH } = require("./constants");
-const { UserError } = require("./util");
+const { UserError, isValidVersion } = require("./util");
 
 // Wrapper commands that run instead of a scan.
 const COMMANDS = {
@@ -39,6 +39,20 @@ const RC_KEYS = [
 
 const AGENT_HOOKS = ["claude"];
 
+// Wrapper short flags that take a value; "-cfile" / "-c=file" are split like "-c file".
+const SHORT_VALUE_FLAGS = ["-f", "-r", "-c", "-i", "-b"];
+const RESERVED_SHORT = RESERVED_ENGINE_FLAGS.filter((f) => /^-[^-]$/.test(f));
+
+// "-sDIR" / "-s=DIR" -> ["-s", "DIR"] for the given short flags; anything else -> [arg, null].
+const splitShort = (arg, flags) => {
+  const head = arg.slice(0, 2);
+  if (/^-[^-]/.test(arg) && arg.length > 2 && flags.includes(head)) return [head, arg.slice(2).replace(/^=/, "")];
+  return [arg, null];
+};
+
+const reservedError = (flag) =>
+  new UserError(`${flag} is managed by gitleaks-secret-scanner and cannot be passed through.`, "Use --diff-mode to choose what is scanned.");
+
 const parseReportSpec = (spec) => {
   const [format, ...rest] = String(spec).split("=");
   const fmt = format.trim().toLowerCase();
@@ -55,6 +69,7 @@ const parseArgs = (argv) => {
 
   let pendingFormat = null;
   let pendingPath = null;
+  let passFlagAt = -2; // index of the last pass-through flag that may take the next word as its value
   for (let i = 0; i < argv.length; i++) {
     let arg = argv[i];
     if (arg === "--") {
@@ -66,6 +81,8 @@ const parseArgs = (argv) => {
     if (eq > 0) {
       inline = arg.slice(eq + 1);
       arg = arg.slice(0, eq);
+    } else {
+      [arg, inline] = splitShort(arg, [...SHORT_VALUE_FLAGS, ...RESERVED_SHORT]);
     }
     const next = () => {
       if (inline !== null) return inline;
@@ -214,11 +231,16 @@ const parseArgs = (argv) => {
         cli.keep = n;
         break;
       }
-      default:
-        if (RESERVED_ENGINE_FLAGS.includes(arg)) {
-          throw new UserError(`${arg} is managed by gitleaks-secret-scanner and cannot be passed through.`, "Use --diff-mode to choose what is scanned.");
+      default: {
+        if (RESERVED_ENGINE_FLAGS.includes(arg)) throw reservedError(arg);
+        // A bare word is only an engine flag's value ("--log-level debug"); anything else is a usage error.
+        if (!arg.startsWith("-") && passFlagAt !== i - 1) {
+          const hint = argv[i - 1] === "--redact" ? `Use --redact=${arg} (the percentage must be attached with =).` : `To scan specific files use: --diff-mode files -- ${arg}`;
+          throw new UserError(`Unexpected argument "${arg}".`, hint);
         }
+        if (arg.startsWith("-") && inline === null && !argv[i].includes("=")) passFlagAt = i;
         cli.passThrough.push(argv[i]);
+      }
     }
   }
   if (pendingFormat) {
@@ -237,12 +259,15 @@ const rcPassThrough = (args, warnings) => {
   const list = [].concat(args || []).map(String);
   const kept = [];
   for (let i = 0; i < list.length; i++) {
-    const [flag, inline] = [list[i].split("=")[0], list[i].includes("=")];
+    const [short, shortValue] = splitShort(list[i], RESERVED_SHORT);
+    const flag = shortValue !== null ? short : list[i].split("=")[0];
+    const inline = shortValue !== null || list[i].includes("=");
     if (!RESERVED_ENGINE_FLAGS.includes(flag)) {
       kept.push(list[i]);
       continue;
     }
-    if (!inline && RESERVED_WITH_VALUE.includes(flag) && list[i + 1] !== undefined && !list[i + 1].startsWith("--")) i++;
+    // A value-taking managed flag always owns the next element, even "--all" in "--log-opts --all".
+    if (!inline && RESERVED_WITH_VALUE.includes(flag) && list[i + 1] !== undefined) i++;
     warnings.push(`Ignoring ${flag} in additionalArgs: gitleaks-secret-scanner manages it (use --diff-mode to choose what is scanned).`);
   }
   return kept;
@@ -271,16 +296,75 @@ const tomlVersion = (root) => {
   return null;
 };
 
-const rcFrom = (root, warnings) => {
+const isStr = (v) => typeof v === "string" && v.trim() !== "";
+const STRING = (v) => (isStr(v) ? null : "must be a non-empty string");
+const BOOL = (v) => (typeof v === "boolean" ? null : "must be true or false (not a string)");
+const oneOf = (list) => (v) => (typeof v === "string" && list.includes(v) ? null : `must be one of: ${list.join(", ")}`);
+const reportItem = (r) => isStr(r) || (r && typeof r === "object" && isStr(r.format) && (r.path === undefined || isStr(r.path)));
+
+// Fail closed: a mistyped value ("warnOnly": "false") must never silently weaken the scan.
+const RC_CHECKS = {
+  version: (v) => (typeof v === "string" && (v === "latest" || isValidVersion(v)) ? null : 'must be a version like "8.30.1" or "latest"'),
+  diffMode: oneOf(DIFF_MODES),
+  configPath: STRING,
+  ignorePath: STRING,
+  baselinePath: STRING,
+  depth: (v) => (Number.isInteger(v) && v > 0 ? null : "must be a positive whole number"),
+  reports: (v) => ([].concat(v).every(reportItem) ? null : 'must be a report spec ("sarif=out.sarif") or a list of them'),
+  htmlReport: (v) => (typeof v === "boolean" || isStr(v) ? null : "must be true or a file path"),
+  reportFormat: STRING,
+  reportPath: STRING,
+  includeSecrets: BOOL,
+  redactPercent: (v) => (typeof v === "number" && v >= 0 && v <= 100 ? null : "must be a number between 0 and 100"),
+  warnOnly: BOOL,
+  useSystemBinary: BOOL,
+  additionalArgs: (v) => ([].concat(v).every((a) => typeof a === "string") ? null : "must be a string or a list of strings"),
+  annotations: BOOL,
+  base: STRING,
+  head: STRING,
+  format: oneOf(OUTPUT_FORMATS),
+  cache: BOOL,
+};
+
+// Validates one config source in place; repo files may not pick the executable.
+const checkRc = (obj, source, warnings, lenient) => {
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) {
+    warnings.push(`Ignoring ${source}: expected a JSON object.`);
+    return {};
+  }
+  const out = { ...obj };
+  if (out.binaryPath !== undefined) {
+    warnings.push(`Ignoring "binaryPath" in ${source}: repository files cannot choose the executable. Set GITLEAKS_BINARY=/path/to/gitleaks instead.`);
+    delete out.binaryPath;
+  }
+  for (const [key, check] of Object.entries(RC_CHECKS)) {
+    if (out[key] === undefined) continue;
+    const problem = check(out[key]);
+    if (!problem) continue;
+    const msg = `Invalid "${key}" in ${source}: ${problem} (got ${JSON.stringify(out[key])}).`;
+    if (!lenient) throw new UserError(msg, `Fix or remove "${key}" in ${source} (see README "Configuration").`);
+    warnings.push(msg);
+    delete out[key];
+  }
+  return out;
+};
+
+const rcFrom = (root, warnings, lenient = false) => {
   const rcPath = path.join(root, ".gitleaksrc");
   const pkgPath = path.join(root, "package.json");
   const rc = fs.existsSync(rcPath) ? readJson(rcPath, warnings) || {} : {};
   const pkgJson = fs.existsSync(pkgPath) ? readJson(pkgPath, warnings) || {} : {};
-  const fromPkg = pkgJson["gitleaks-secret-scanner"] || {};
-  const merged = { ...fromPkg, ...rc };
+  const fromPkg = (pkgJson && pkgJson["gitleaks-secret-scanner"]) || {};
+  const merged = { ...checkRc(fromPkg, 'package.json "gitleaks-secret-scanner"', warnings, lenient), ...checkRc(rc, ".gitleaksrc", warnings, lenient) };
   const unknown = Object.keys(merged).filter((k) => !RC_KEYS.includes(k));
   if (unknown.length) warnings.push(`Ignoring unknown config key(s): ${unknown.join(", ")} (see README "Configuration").`);
   return merged;
+};
+
+// Versions become cache paths: only x.y.z (optionally v-prefixed) or "latest" from any source.
+const checkVersion = (v, source) => {
+  if (v === null || v === undefined || v === "latest" || isValidVersion(v)) return v;
+  throw new UserError(`Invalid gitleaks version "${v}" from ${source}.`, 'Use a version like 8.30.1, or "latest".');
 };
 
 const rcReports = (rc) => {
@@ -298,7 +382,8 @@ const rcReports = (rc) => {
  */
 const loadConfig = (argv, root = process.cwd(), env = process.env) => {
   const { cli, warnings } = parseArgs(argv);
-  const rc = rcFrom(root, warnings);
+  const lenient = ["help", "about"].includes(cli.commands[0]); // help must work even with a broken config
+  const rc = rcFrom(root, warnings, lenient);
   const pick = (k) => (cli[k] !== undefined ? cli[k] : rc[k]);
   const config = {
     commands: cli.commands,
@@ -308,7 +393,12 @@ const loadConfig = (argv, root = process.cwd(), env = process.env) => {
     agentHook: cli.agentHook,
     format: pick("format") || "pretty",
     cache: pick("cache") !== false && env.GITLEAKS_NO_CACHE !== "1",
-    version: cli.version || env.GITLEAKS_VERSION || rc.version || tomlVersion(root) || null,
+    version:
+      checkVersion(cli.version, "--gitleaks-version") ||
+      checkVersion(env.GITLEAKS_VERSION, "GITLEAKS_VERSION") ||
+      checkVersion(rc.version, ".gitleaksrc/package.json") ||
+      checkVersion(tomlVersion(root), "the legacy version in .gitleaks.toml") ||
+      null,
     base: pick("base"),
     head: pick("head"),
     depth: pick("depth"),
@@ -321,7 +411,6 @@ const loadConfig = (argv, root = process.cwd(), env = process.env) => {
     redactPercent: pick("redactPercent") === undefined ? 100 : pick("redactPercent"),
     warnOnly: Boolean(pick("warnOnly")),
     useSystemBinary: Boolean(pick("useSystemBinary")),
-    binaryPath: rc.binaryPath,
     annotations: pick("annotations") !== false,
     passThrough: [...rcPassThrough(rc.additionalArgs, warnings), ...cli.passThrough],
     quiet: Boolean(cli.quiet),
@@ -333,6 +422,7 @@ const loadConfig = (argv, root = process.cwd(), env = process.env) => {
     keep: cli.keep,
     warnings,
   };
+  if (lenient) return config;
   if (!DIFF_MODES.includes(config.diffMode)) {
     throw new UserError(`Invalid --diff-mode "${config.diffMode}".`, `Use one of: ${DIFF_MODES.join(", ")}.`);
   }

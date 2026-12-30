@@ -105,7 +105,7 @@
     }
   },
   "scripts": {
-    "test": "node --test test/lib.test.js",
+    "test": "node --test test/lib.test.js test/fixes.test.js",
     "package": "npx --yes @vscode/vsce package --no-dependencies",
     "test:host": "node test/host/run.js"
   },
