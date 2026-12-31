@@ -1,0 +1,26 @@
+# Gitleaks configuration (created by gitleaks-secret-scanner --init)
+# Docs: https://github.com/gitleaks/gitleaks#configuration
+
+title = "gitleaks config"
+
+# Start from the rules bundled with the gitleaks engine, so new rules arrive
+# automatically when the engine is upgraded. Add or override rules below.
+[extend]
+useDefault = true
+# disabledRules = ["generic-api-key"]
+
+# Example: a custom rule for an internal token format.
+# [[rules]]
+# id = "acme-internal-token"
+# description = "ACME internal API token"
+# regex = '''acme_[a-z0-9]{32}'''
+# keywords = ["acme_"]
+
+# Example: paths and values that are never secrets.
+# [allowlist]
+# description = "project allowlist"
+# paths = ['''(?:^|/)test/fixtures/''', '''\.snap$''']
+# regexes = ['''EXAMPLE_[A-Z0-9]+''']
+#
+# Single findings can also be silenced with a `gitleaks:allow` comment on the
+# line, or by adding their fingerprint to .gitleaksignore.

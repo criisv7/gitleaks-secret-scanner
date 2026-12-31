@@ -1,0 +1,109 @@
+name: Release
+
+# Publishes on a version tag (v3.0.0, v3.0.0-beta.1, ...): the per-platform engine packages first,
+# then the main package with optionalDependencies pointing at them, all with npm provenance.
+#
+# Before tagging, set the new version in gitleaks-precommit/package.json and in every pinned copy (the GitLab
+# component's version default, the README and .pre-commit-hooks.yaml pins); the meta step refuses a tag they miss.
+#
+# One-time setup:
+#   1. Create the npm org "gitleaks-secret-scanner" (for the @gitleaks-secret-scanner/* scope).
+#   2. First publish of each new package needs the NPM_TOKEN secret; afterwards configure npm
+#      Trusted Publishing (this repo + release.yml) for every package and delete the token.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    uses: ./.github/workflows/ci.yml
+
+  publish:
+    needs: test
+    runs-on: ubuntu-latest
+    environment: npm
+    permissions:
+      contents: write # GitHub release + moving the major tag
+      id-token: write # npm provenance / trusted publishing
+    defaults:
+      run:
+        working-directory: gitleaks-precommit
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+      - run: npm install -g npm@latest # trusted publishing needs npm >= 11.5
+
+      - name: Check the tag matches package.json
+        id: meta
+        run: |
+          set -euo pipefail
+          version=$(node -p 'require("./package.json").version')
+          test "v$version" = "$GITHUB_REF_NAME" || { echo "::error::Tag $GITHUB_REF_NAME does not match package.json $version"; exit 1; }
+          # A stale pin would ship a GitLab component (@3) or docs that install the previous version.
+          cd ..
+          grep -q "^      default: \"$version\"$" templates/gitleaks-secret-scanner.yml || { echo "::error::templates/gitleaks-secret-scanner.yml version default is not $version"; exit 1; }
+          stale=$(grep -nEo '(gitleaks-secret-scanner@v|gitleaks-secret-scanner/v|rev: v|^      default: ")[0-9][^"/ ]*' README.md gitleaks-precommit/README.md .pre-commit-hooks.yaml templates/gitleaks-secret-scanner.yml | grep -vE "[v\"]${version//./\\.}\$" || true)
+          test -z "$stale" || { echo "::error::Pins that do not match $version:"; echo "$stale"; exit 1; }
+          cd gitleaks-precommit
+          case "$version" in *-*) tag=$(echo "${version#*-}" | cut -d. -f1) ;; *) tag=latest ;; esac
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "dist-tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Build platform packages (checksum-verified gitleaks binaries)
+        run: node scripts/build-platform-packages.js dist/platform
+
+      - name: Publish platform packages
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          for dir in dist/platform/*/; do
+            name=$(node -p "require('./$dir/package.json').name")
+            if npm view "$name@${{ steps.meta.outputs.version }}" version >/dev/null 2>&1; then
+              echo "$name@${{ steps.meta.outputs.version }} already published"
+            else
+              (cd "$dir" && npm publish --provenance --access public --tag "${{ steps.meta.outputs.dist-tag }}")
+            fi
+          done
+
+      - name: Publish gitleaks-secret-scanner
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          # Skip when already published, so a re-run after a later step failed can finish the release.
+          if npm view "gitleaks-secret-scanner@${{ steps.meta.outputs.version }}" version >/dev/null 2>&1; then
+            echo "gitleaks-secret-scanner@${{ steps.meta.outputs.version }} already published"
+          else
+            node scripts/build-platform-packages.js --set-optional-deps
+            npm publish --provenance --access public --tag "${{ steps.meta.outputs.dist-tag }}"
+          fi
+
+      - name: GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            echo "Release $GITHUB_REF_NAME already exists"
+            exit 0
+          fi
+          prerelease=""
+          if [ "${{ steps.meta.outputs.dist-tag }}" != "latest" ]; then prerelease="--prerelease"; fi
+          gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes "See [CHANGELOG.md](https://github.com/${{ github.repository }}/blob/$GITHUB_REF_NAME/gitleaks-precommit/CHANGELOG.md)." $prerelease
+
+      - name: "Move the major tag (uses: criisv7/gitleaks-secret-scanner@v3)"
+        if: steps.meta.outputs.dist-tag == 'latest'
+        run: |
+          set -euo pipefail
+          major="v${GITHUB_REF_NAME#v}"; major="${major%%.*}"
+          # Idempotent: force-moving to the same commit again is a no-op.
+          git tag -f "$major" "$GITHUB_SHA"
+          git push -f origin "refs/tags/$major"

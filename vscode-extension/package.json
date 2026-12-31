@@ -1,0 +1,115 @@
+{
+  "name": "gitleaks-secret-scanner",
+  "displayName": "Gitleaks Secret Scanner",
+  "description": "Find secrets in your files as you save them, with gitleaks. Quick fixes to allowlist false positives.",
+  "version": "0.1.0",
+  "publisher": "criisv7",
+  "license": "MIT",
+  "icon": "icon.png",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/criisv7/gitleaks-secret-scanner.git",
+    "directory": "vscode-extension"
+  },
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Linters",
+    "Other"
+  ],
+  "keywords": [
+    "secrets",
+    "gitleaks",
+    "security",
+    "credentials",
+    "api keys"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./extension.js",
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "Scanning runs gitleaks-secret-scanner from the workspace's node_modules."
+    }
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "gitleaksSecretScanner.scanFile",
+        "title": "Scan Current File for Secrets",
+        "category": "Gitleaks"
+      },
+      {
+        "command": "gitleaksSecretScanner.scanChanges",
+        "title": "Scan Uncommitted Changes for Secrets",
+        "category": "Gitleaks"
+      },
+      {
+        "command": "gitleaksSecretScanner.clear",
+        "title": "Clear Secret Findings",
+        "category": "Gitleaks"
+      }
+    ],
+    "configuration": {
+      "title": "Gitleaks Secret Scanner",
+      "properties": {
+        "gitleaksSecretScanner.scanOnSave": {
+          "type": "boolean",
+          "default": true,
+          "description": "Scan a file each time it is saved."
+        },
+        "gitleaksSecretScanner.scanOnOpen": {
+          "type": "boolean",
+          "default": false,
+          "description": "Scan a file when it is opened."
+        },
+        "gitleaksSecretScanner.command": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Command that runs gitleaks-secret-scanner. Empty: the workspace's `node_modules/gitleaks-secret-scanner`, then `gitleaks-secret-scanner` on `PATH`.",
+          "scope": "machine-overridable"
+        },
+        "gitleaksSecretScanner.args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Extra command-line flags, e.g. [\"--config\", \"tools/gitleaks.toml\"]."
+        },
+        "gitleaksSecretScanner.severity": {
+          "type": "string",
+          "enum": [
+            "Error",
+            "Warning",
+            "Information"
+          ],
+          "default": "Error",
+          "description": "Severity of secret diagnostics."
+        },
+        "gitleaksSecretScanner.exclude": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "**/node_modules/**",
+            "**/.git/**"
+          ],
+          "description": "Glob patterns of files never scanned on save or open."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "test": "node --test test/lib.test.js test/fixes.test.js test/round1.test.js test/round3.test.js test/round4.test.js test/round5.test.js",
+    "package": "npx --yes @vscode/vsce package --no-dependencies",
+    "test:host": "node test/host/run.js"
+  },
+  "devDependencies": {
+    "@vscode/test-electron": "^4.0.0"
+  }
+}

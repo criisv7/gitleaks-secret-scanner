@@ -1,0 +1,74 @@
+name: "Gitleaks Secret Scanner"
+description: "Scan pull requests and pushes for secrets with gitleaks. No license key, no telemetry, checksum-verified engine."
+author: "criisv7"
+branding:
+  icon: "shield"
+  color: "red"
+
+inputs:
+  mode:
+    description: "What to scan: ci (changes in this PR/push, default), history, all, staged, push, files. On pull_request_target, check out github.event.pull_request.head.sha first: ci then scans the PR head."
+    required: false
+    default: "ci"
+  gitleaks-version:
+    description: "gitleaks engine version, or 'latest'. Default: the version pinned and checksum-verified by this release."
+    required: false
+    default: ""
+  config:
+    description: "Path to a gitleaks config file. Default: .gitleaks.toml in the repository root."
+    required: false
+    default: ""
+  baseline:
+    description: "Baseline file of known findings to ignore (created with --create-baseline)."
+    required: false
+    default: ""
+  sarif:
+    description: "Write a SARIF report for GitHub code scanning: 'true' (gitleaks-report.sarif), a path, or 'false'."
+    required: false
+    default: "false"
+  html:
+    description: "Write an HTML report: 'true' (gitleaks-report.html), a path, or 'false'."
+    required: false
+    default: "false"
+  args:
+    description: "Extra flags for gitleaks-secret-scanner (e.g. '--base origin/main --redact=50'). Use fail-on-findings, not --warn-only."
+    required: false
+    default: ""
+  fail-on-findings:
+    description: "Fail the step when secrets are found: true or false (yes/no, on/off, 1/0). Any other value fails the step. A repository's \"warnOnly\" setting does not change this, and GITLEAKS_SKIP is ignored (use the step's if: to skip)."
+    required: false
+    default: "true"
+  summary:
+    description: "Write a job summary (file, line and rule only; never the secret): true or false."
+    required: false
+    default: "true"
+  working-directory:
+    description: "Directory inside the repository to run in."
+    required: false
+    default: "."
+
+outputs:
+  findings:
+    description: "Number of findings after .gitleaksignore and baseline filtering."
+    value: ${{ steps.scan.outputs.findings }}
+  exit-code:
+    description: "0 clean, 1 findings, 2 error."
+    value: ${{ steps.scan.outputs.exit-code }}
+
+runs:
+  using: "composite"
+  steps:
+    - id: scan
+      shell: bash
+      run: node "$GITHUB_ACTION_PATH/action/run.js"
+      env:
+        INPUT_MODE: ${{ inputs.mode }}
+        INPUT_GITLEAKS-VERSION: ${{ inputs.gitleaks-version }}
+        INPUT_CONFIG: ${{ inputs.config }}
+        INPUT_BASELINE: ${{ inputs.baseline }}
+        INPUT_SARIF: ${{ inputs.sarif }}
+        INPUT_HTML: ${{ inputs.html }}
+        INPUT_ARGS: ${{ inputs.args }}
+        INPUT_FAIL-ON-FINDINGS: ${{ inputs.fail-on-findings }}
+        INPUT_SUMMARY: ${{ inputs.summary }}
+        INPUT_WORKING-DIRECTORY: ${{ inputs.working-directory }}

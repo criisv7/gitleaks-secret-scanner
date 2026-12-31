@@ -1,23 +1,23 @@
 {
   "name": "gitleaks-secret-scanner",
-  "version": "2.1.1",
-  "description": "A powerful, intelligent wrapper for the Gitleaks engine that provides accurate and safe secret scanning for local pre-commit hooks and CI/CD pipelines.",
+  "version": "3.0.0-beta.1",
+  "description": "Zero-dependency secret scanning for git hooks and CI, powered by Gitleaks: checksum-verified engine, accurate pull request scans, SARIF/GitLab/HTML reports.",
   "author": "Vijay Kumar",
-  "main": "bin/cli.js",
+  "license": "MIT",
+  "main": "lib/index.js",
+  "types": "lib/index.d.ts",
   "bin": {
     "gitleaks-secret-scanner": "bin/cli.js"
   },
   "scripts": {
-    "postinstall": "node bin/set-permissions.js && node bin/postinstall.js",
-    "preuninstall": "node bin/preuninstall.js"
+    "test": "node --test --test-concurrency=4 test/unit.test.js test/integration.test.js test/cli.test.js test/action.test.js test/scan-fixes.test.js test/config-fixes.test.js test/hooks-fixes.test.js test/integrations-fixes.test.js test/round1-core.test.js test/round1-integrations.test.js test/round2-core.test.js test/round2-integrations.test.js test/round3-core.test.js test/round3-integrations.test.js test/round4-core.test.js test/round4-integrations.test.js test/round5-core.test.js test/round5-integrations.test.js test/round6-core.test.js test/round6-integrations.test.js test/git-config-matrix.test.js test/install.test.js",
+    "test:unit": "node --test test/unit.test.js",
+    "lint": "node --check bin/cli.js && node -e \"require('./lib/index.js')\"",
+    "test:offline": "node --test test/unit.test.js test/integration.test.js test/cli.test.js test/action.test.js test/scan-fixes.test.js test/config-fixes.test.js test/hooks-fixes.test.js test/integrations-fixes.test.js test/round1-core.test.js test/round1-integrations.test.js test/round2-core.test.js test/round2-integrations.test.js test/round3-core.test.js test/round3-integrations.test.js test/round4-core.test.js test/round4-integrations.test.js test/round5-core.test.js test/round5-integrations.test.js test/round6-core.test.js test/round6-integrations.test.js test/git-config-matrix.test.js",
+    "test:ci": "node --test --test-concurrency=4 --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./test/github-reporter.mjs --test-reporter-destination=stdout test/unit.test.js test/integration.test.js test/cli.test.js test/action.test.js test/scan-fixes.test.js test/config-fixes.test.js test/hooks-fixes.test.js test/integrations-fixes.test.js test/round1-core.test.js test/round1-integrations.test.js test/round2-core.test.js test/round2-integrations.test.js test/round3-core.test.js test/round3-integrations.test.js test/round4-core.test.js test/round4-integrations.test.js test/round5-core.test.js test/round5-integrations.test.js test/round6-core.test.js test/round6-integrations.test.js test/git-config-matrix.test.js test/install.test.js",
+    "test:offline:ci": "node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./test/github-reporter.mjs --test-reporter-destination=stdout test/unit.test.js test/integration.test.js test/cli.test.js test/action.test.js test/scan-fixes.test.js test/config-fixes.test.js test/hooks-fixes.test.js test/integrations-fixes.test.js test/round1-core.test.js test/round1-integrations.test.js test/round2-core.test.js test/round2-integrations.test.js test/round3-core.test.js test/round3-integrations.test.js test/round4-core.test.js test/round4-integrations.test.js test/round5-core.test.js test/round5-integrations.test.js test/round6-core.test.js test/round6-integrations.test.js test/git-config-matrix.test.js"
   },
-  "dependencies": {
-    "axios": "^1.11.0",
-    "fs-extra": "^11.2.0",
-    "tar": "^6.2.1",
-    "toml": "^3.0.0",
-    "unzipper": "^0.12.3"
-  },
+  "dependencies": {},
   "peerDependencies": {
     "husky": ">=9.0.0"
   },
@@ -26,20 +26,31 @@
       "optional": true
     }
   },
-  "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/criisv7/gitleaks-secret-scanner.git"
+    "url": "git+https://github.com/criisv7/gitleaks-secret-scanner.git",
+    "directory": "gitleaks-precommit"
   },
   "homepage": "https://github.com/criisv7/gitleaks-secret-scanner#readme",
-  "url": "https://github.com/criisv7/gitleaks-secret-scanner/issues",
+  "bugs": {
+    "url": "https://github.com/criisv7/gitleaks-secret-scanner/issues"
+  },
+  "funding": {
+    "type": "github",
+    "url": "https://github.com/sponsors/criisv7"
+  },
   "keywords": [
     "security",
+    "secrets",
+    "secret-scanning",
     "gitleaks",
     "pre-commit",
-    "secrets-scanning",
+    "pre-push",
     "git-hooks",
-    "toml"
+    "husky",
+    "sarif",
+    "gitlab",
+    "ci"
   ],
   "engines": {
     "node": ">=18"
@@ -52,7 +63,8 @@
     "README.md",
     "CHANGELOG.md"
   ],
-  "bugs": {
-    "url": "https://github.com/criisv7/gitleaks-secret-scanner/issues"
+  "publishConfig": {
+    "tag": "beta",
+    "access": "public"
   }
 }

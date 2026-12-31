@@ -1,0 +1,132 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: test (${{ matrix.os }}, node ${{ matrix.node }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        node: [18, 20, 22]
+        # Hosted macOS runners are capacity-limited: one job covers the macOS paths.
+        include:
+          - os: macos-latest
+            node: 22
+    defaults:
+      run:
+        working-directory: gitleaks-precommit
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ matrix.node }}
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run test:ci
+        env:
+          GITHUB_TOKEN: ${{ github.token }} # only sent to api.github.com, for the "latest" lookup rate limit
+
+  old-engine:
+    name: test (gitleaks ${{ matrix.engine }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: ["8.18.4", "8.24.3"]
+    defaults:
+      run:
+        working-directory: gitleaks-precommit
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm run test:offline:ci
+        env:
+          GSS_TEST_ENGINE: ${{ matrix.engine }}
+
+  old-git:
+    # git < 2.31 ignores GIT_CONFIG_COUNT: the pinned git settings must still reach it (GIT_CONFIG_PARAMETERS).
+    name: test (git config, git 2.30)
+    runs-on: ubuntu-latest
+    container: node:18-bullseye # git 2.30.2
+    defaults:
+      run:
+        working-directory: gitleaks-precommit
+    steps:
+      - uses: actions/checkout@v5
+      - run: git --version | grep -q "git version 2\.30\."
+      - run: npm ci
+      - run: node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./test/github-reporter.mjs --test-reporter-destination=stdout test/git-config-matrix.test.js
+
+  package:
+    name: package contents
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Pack and install the tarball into a clean project
+        run: |
+          set -euo pipefail
+          cd gitleaks-precommit
+          npm pack --pack-destination "$RUNNER_TEMP"
+          mkdir "$RUNNER_TEMP/proj" && cd "$RUNNER_TEMP/proj"
+          git init -q -b main . && npm init -y >/dev/null
+          npm install --no-audit --no-fund "$RUNNER_TEMP"/gitleaks-secret-scanner-*.tgz
+          npx gitleaks-secret-scanner --version
+          npx gitleaks-secret-scanner --doctor
+      - name: README copies are in sync
+        run: diff README.md gitleaks-precommit/README.md
+
+  action:
+    name: action self-test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Scan this repository's changes
+        id: scan
+        uses: ./
+        with:
+          mode: ${{ github.event_name == 'workflow_dispatch' && 'history' || 'ci' }}
+          sarif: "true"
+      - run: test "${{ steps.scan.outputs.exit-code }}" = "0"
+
+  vscode-extension:
+    name: VS Code extension
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: vscode-extension
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm test
+      - run: xvfb-run -a npm run test:host
+      - run: npm run package
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vscode-extension
+          path: vscode-extension/*.vsix
