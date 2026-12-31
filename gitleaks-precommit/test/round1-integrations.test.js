@@ -72,7 +72,7 @@ test("GitLab component: findings fail the job even when the scan exits 0 (warnOn
   };
   assert.equal(check({ vulnerabilities: [{ id: "x" }] }), 1);
   assert.equal(check({ vulnerabilities: [] }), 0);
-  assert.equal(check(null), 0, "no report (scan skipped or failed earlier): the scan line decides");
+  assert.equal(check(null), 1, "no report: the scan did not run, so the job must not pass");
 });
 
 test("ci: Bitbucket/Azure/Jenkins push builds without a base fail closed (exit 2); BASE_SHA scans; README says so", () => {

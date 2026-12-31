@@ -46,28 +46,42 @@ const readText = (abs) => {
  * Edits are applied to the current file so line numbers are real; `before` is the current text.
  * `fragment` marks content whose line numbers are not file lines (a notebook cell, an edit that does not apply).
  */
+// Tools that write files: a payload for one of these that cannot be read is blocked, not waved through.
+const WRITE_TOOLS = ["Write", "Edit", "MultiEdit", "NotebookEdit"];
+
 const proposedContents = (event, cwd = (event && event.cwd) || process.cwd()) => {
-  const input = (event && event.tool_input) || {};
+  const tool = event && event.tool_name;
+  if (!WRITE_TOOLS.includes(tool)) return [];
+  const unreadable = (why) => {
+    throw new Error(`could not read the ${tool} payload (${why})`);
+  };
+  const input = event.tool_input;
+  if (!input || typeof input !== "object" || Array.isArray(input)) unreadable("tool_input is not an object");
+  // Deleting a notebook cell writes nothing new.
+  if (tool === "NotebookEdit" && input.edit_mode === "delete") return [];
   const file = input.file_path || input.notebook_path;
-  if (typeof file !== "string" || !file) return [];
+  if (typeof file !== "string" || !file) unreadable("no file_path");
   const edit = (edits) => {
     const before = readText(path.resolve(cwd, file));
     const after = applyEdits(before, edits);
     if (after !== null) return [{ path: file, content: after, before }];
     return [{ path: file, content: edits.map((e) => (e && typeof e.new_string === "string" ? e.new_string : "")).join("\n"), fragment: true }];
   };
-  switch (event.tool_name) {
+  switch (tool) {
     case "Write":
+      if (typeof input.content !== "string") unreadable("content is not a string");
       // `before` (the current file) lets an unrelated rewrite of a file that already holds a secret through, as Edit does.
-      return typeof input.content === "string" ? [{ path: file, content: input.content, before: readText(path.resolve(cwd, file)) }] : [];
+      return [{ path: file, content: input.content, before: readText(path.resolve(cwd, file)) }];
     case "Edit":
-      return typeof input.new_string === "string" ? edit([input]) : [];
+      if (typeof input.new_string !== "string") unreadable("new_string is not a string");
+      return edit([input]);
     case "MultiEdit":
-      return Array.isArray(input.edits) ? edit(input.edits) : [];
-    case "NotebookEdit":
-      return typeof input.new_source === "string" ? [{ path: file, content: input.new_source, fragment: true }] : [];
+      if (!Array.isArray(input.edits)) unreadable("edits is not an array");
+      // The readable edits are still scanned (a secret there is reported as such); the edit is blocked either way.
+      return edit(input.edits).map((c) => (input.edits.every((e) => e && typeof e.new_string === "string") ? c : { ...c, unreadable: `could not read the ${tool} payload (an edit has no new_string)` }));
     default:
-      return [];
+      if (typeof input.new_source !== "string") unreadable("new_source is not a string");
+      return [{ path: file, content: input.new_source, fragment: true }];
   }
 };
 
@@ -157,7 +171,10 @@ const runAgentHook = async (stdinText, scanOptions = {}) => {
     const findings = [];
     const opts = { ...scanOptions, passThrough: (scanOptions.passThrough || []).filter((a) => !ENGINE_REDACT_RE.test(a)) };
     for (const c of contents) findings.push(...(await scanOne(c, cwd, opts)));
-    return findings.length ? { code: EXIT_BLOCK, stderr: blockMessage(findings), findings } : { code: EXIT_ALLOW, stderr: "" };
+    if (findings.length) return { code: EXIT_BLOCK, stderr: blockMessage(findings), findings };
+    const bad = contents.find((c) => c.unreadable);
+    if (bad) return { code: EXIT_BLOCK, stderr: `gitleaks-secret-scanner could not scan this edit, so it was blocked: ${bad.unreadable}\n${SKIP_HINT}` };
+    return { code: EXIT_ALLOW, stderr: "" };
   } catch (err) {
     return { code: EXIT_BLOCK, stderr: `gitleaks-secret-scanner could not scan this edit, so it was blocked: ${cleanLines(err.message)}\n${SKIP_HINT}` };
   }

@@ -139,7 +139,7 @@ include:
       stage: test
 ```
 
-Inputs: `stage`, `job-name`, `version`, `image` (needs Node 18+ and git, default `node:22`), `mode`, `args`, `allow-failure`. The job installs the scanner, and keeps the engine and npm caches, in a per-job folder outside the checkout (no GitLab `cache:`), so files committed in a merge request (a planted cache, an `.npmrc`) cannot choose the code that runs. The pinned engine comes from the platform package, so it is not downloaded. Findings fail the job unless `allow-failure` is `true`, even if the repository sets `"warnOnly": true`. Reports listed in the repository's `.gitleaksrc` are written as well (the job uses `--add-report gitlab`).
+Inputs: `stage`, `job-name`, `version`, `image` (needs Node 18+ and git, default `node:22`), `mode`, `args`, `allow-failure`. The job installs the scanner, and keeps the engine and npm caches, in a per-job folder outside the checkout (no GitLab `cache:`), so files committed in a merge request (a planted cache, an `.npmrc`) cannot choose the code that runs. The pinned engine comes from the platform package, so it is not downloaded. Findings fail the job unless `allow-failure` is `true`, even if the repository sets `"warnOnly": true`. Reports listed in the repository's `.gitleaksrc` are written as well (the job uses `--add-report gitlab`). The job ignores `GITLEAKS_SKIP`, which is meant for git hooks (it is often set pipeline-wide for `npm ci`), and fails if the Secret Detection report was not written; use `rules:` to skip the job.
 
 A push pipeline on a new branch is compared with the default branch. A pipeline on the default branch with no previous commit (its first push, and scheduled or manually run pipelines) has nothing to compare with: the job stops with exit code 2 instead of passing. Use `mode: history` for those (for example a separate scheduled job), or set `BASE_SHA`.
 
@@ -178,7 +178,9 @@ npx gitleaks-secret-scanner --setup-husky                    # pre-commit
 npx gitleaks-secret-scanner --setup-husky --hook pre-push    # pre-push (scans the pushed commits)
 ```
 
-This installs husky v9 if needed (with your package manager), adds the `prepare` script and writes the hook. In a monorepo where `package.json` is in a subfolder, the hook `cd`s into it in a subshell: `(cd "sub" && npx --no-install gitleaks-secret-scanner)`. Running it twice does not add a second line.
+This installs husky v9 if needed (with your package manager), adds the `prepare` script and writes the hook. In a monorepo where `package.json` is in a subfolder, the hook `cd`s into it in a subshell: `(cd "sub" && npx --no-install gitleaks-secret-scanner)`. Running it twice does not add a second line. It works in npm and yarn workspaces where husky is hoisted to the root.
+
+husky points `core.hooksPath` at `.husky/_`, so hooks you already have stop running: `.git/hooks/*`, a `core.hooksPath` folder or a global `core.hooksPath`. `--setup-husky` refuses (exit 2) when it finds any, unless you pass `--force`; call those hooks from `.husky/<hook>` instead. If husky's install was skipped (for example `HUSKY=0`) and `core.hooksPath` is still unset, it fails with exit 2 instead of writing a hook that never runs.
 
 **Yarn Plug'n'Play:** hooks and `npx` need `node_modules/.bin`. Set `nodeLinker: node-modules` in `.yarnrc.yml`, or use `--setup-git-hook --command "yarn gitleaks-secret-scanner"`.
 
@@ -189,7 +191,7 @@ npx gitleaks-secret-scanner --setup-git-hook                  # .git/hooks/pre-c
 npx gitleaks-secret-scanner --setup-git-hook --hook pre-push
 ```
 
-An existing hook is left alone unless you pass `--force`. A hook that already runs the scanner (including one written by 2.x) is upgraded in place, and its other commands are kept. Only a foreign hook is saved as `<hook>.backup` (then `<hook>.backup.1`, `.2`, … so an earlier backup is never overwritten). Use `--command "<cmd>"` to change what the hook runs. `--setup-git-hook` and `--doctor` follow `core.hooksPath` (including `~`).
+An existing hook is left alone unless you pass `--force`. A hook that already runs the scanner (including one written by 2.x, also when its line has shell operators, a pinned `@version` or npx options such as `-y`) is upgraded in place, and its other commands are kept. Only a foreign hook is saved as `<hook>.backup` (then `<hook>.backup.1`, `.2`, … so an earlier backup is never overwritten). Use `--command "<cmd>"` to change what the hook runs. `--setup-git-hook` and `--doctor` follow `core.hooksPath` (including `~`). In a repository that uses husky, including a custom husky folder (`core.hooksPath=<dir>/_`), `--setup-git-hook` stops and points you to `--setup-husky`, so husky does not overwrite the hook.
 
 Generated hooks run `npx --no-install gitleaks-secret-scanner` when the project depends on the scanner (a missing install fails the hook), and `npx --yes gitleaks-secret-scanner@<version>` in a plain repository with no dependency on it. Never a bare `npx gitleaks-secret-scanner`: when the package is missing, npx fetches whatever npm's `latest` is. Run from a monorepo sub-folder that has its own `package.json`, `--setup-git-hook` writes a `(cd "sub" && ...)` block, so that folder's installed version runs.
 
@@ -244,7 +246,7 @@ Coding agents write files without going through `git commit`. The agent hook che
 
 That command is for a project that depends on the scanner. Anywhere else pin a version: `npx --yes gitleaks-secret-scanner@<version> --agent-hook claude`. Never use a bare `npx gitleaks-secret-scanner`: when the package is missing, npx fetches whatever npm's `latest` is.
 
-A blocked edit returns exit code 2 with the file, line and rule (never the secret), so the agent can use an environment variable instead. The hook **fails closed**: an engine or config error, or a write payload it cannot read (including empty input), also blocks the edit (exit 2). It waits for the whole payload, however slowly it arrives. `GITLEAKS_SKIP=1` skips it.
+A blocked edit returns exit code 2 with the file, line and rule (never the secret), so the agent can use an environment variable instead. The hook **fails closed**: an engine or config error, or a write payload it cannot read (including empty input), also blocks the edit (exit 2). It waits for the whole payload, however slowly it arrives. A `NotebookEdit` that deletes a cell (`edit_mode: "delete"`) adds nothing, so it is allowed. `GITLEAKS_SKIP=1` skips it.
 
 Your `.gitleaks.toml` and `gitleaks:allow` comments apply. Secrets already in a file do not block an edit or a full-file write that keeps them; only new ones do. `.gitleaksignore` fingerprints apply to real lines of files inside the repository (an edit is applied to the current file before scanning); for snippets that are not a file in the repository, only `gitleaks:allow` works. The hook drops the engine's `--redact` from `additionalArgs`, so a secret replaced with a different one is still seen as new.
 
@@ -291,9 +293,9 @@ npx gitleaks-secret-scanner --format github                # ::error annotations
 | `csv` | `gitleaks-report.csv` | spreadsheets (formula injection safe) |
 | `json` | `gitleaks-report.json` | scripts (gitleaks report format) |
 
-SARIF results carry `partialFingerprints` (`secret/v1`) so code scanning can match a finding across runs. GitLab vulnerability ids changed formula during the beta, so existing ids in a GitLab project differ once.
+SARIF results carry `partialFingerprints` (`secret/v1`) so code scanning can match a finding across runs. SARIF regions count columns in UTF-16 code units (`columnKind: utf16CodeUnits`); columns are left out when the source line cannot be read (for example a Node API call without `meta.root`). GitLab vulnerability ids changed formula during the beta, so existing ids in a GitLab project differ once.
 
-`--report` replaces the `reports` listed in `.gitleaksrc` / `package.json`; `--add-report <format>[=path]` writes them too. Report paths from `.gitleaksrc` / `package.json` must stay inside the repository (exit 2 otherwise). A symlink at a report or baseline path is replaced, never followed.
+`--report` replaces the `reports` listed in `.gitleaksrc` / `package.json`; `--add-report <format>[=path]` writes them too. Report paths from `.gitleaksrc` / `package.json` must stay inside the repository and outside `.git` (exit 2 otherwise). A symlink at a report or baseline path is replaced, never followed.
 
 Reports and `--json` redact secrets. Use `--redact=<percent>` to show part of each secret, or `--include-secrets` to keep them. Console output never prints secrets.
 
@@ -322,7 +324,7 @@ Other keys: `ignorePath`, `includeSecrets`, `annotations`, and the 2.x keys `htm
 
 The gitleaks rules live in `.gitleaks.toml` (also `gitleaks.toml` or `.gitleaks/config.toml`). `npx gitleaks-secret-scanner --init` creates one in the repository root that extends the default rules, and prints its path. Flags the wrapper does not know are passed to gitleaks, for example `--enable-rule aws-access-token` or `--max-decode-depth 3`. Flags that would change what is scanned (`--source`, `--log-opts`, `--no-git`, `--staged`, `--exit-code`) are managed by the wrapper. Flags that take no value (`--warn-only`, `--json`, `--quiet`, `--no-cache`, `--force`, …) reject `--flag=value` with exit 2, so `--warn-only=false` cannot turn the option on. A short-flag cluster that contains `-s` (`-vs DIR`) or hides a wrapper flag that takes a value (`-vc file`) is an error too.
 
-Config is read only from the repository root (or `-c`). A `.gitleaksrc`, `.gitleaks.toml` or `package.json` `"gitleaks-secret-scanner"` block in a sub-folder (2.x read the current folder) is ignored with a warning: move it to the root, or pass `-c sub/.gitleaks.toml`. A `.gitleaksrc` that cannot be read or parsed stops scans and the agent hook with exit 2; `--doctor`, `--help` and `--version` only warn. A broken `package.json` is an error only when it mentions `gitleaks-secret-scanner`.
+Config is read only from the repository root (or `-c`). A `.gitleaksrc`, `.gitleaks.toml` or `package.json` `"gitleaks-secret-scanner"` block in a sub-folder (2.x read the current folder) is ignored with a warning: move it to the root, or pass `-c sub/.gitleaks.toml`. A `.gitleaksrc` that cannot be read or parsed (including a dangling symlink) stops scans and the agent hook with exit 2; `--help` and `--version` only warn, and `--doctor` prints the warning, counts it as a problem and exits 2. A broken `package.json` is an error only when it mentions `gitleaks-secret-scanner`.
 
 A relative `GITLEAKS_CONFIG` path, and a relative `[extend] path` inside the config, resolve from the repository root in every mode, so `staged`, `ci`, `files` and `--doctor` load the same rules.
 
@@ -338,7 +340,7 @@ A relative `GITLEAKS_CONFIG` path, and a relative `[extend] path` inside the con
 | `HTTPS_PROXY`, `NO_PROXY` | proxy, including `user:pass@` |
 | `GITHUB_TOKEN` | only sent to `api.github.com`, for `latest` lookups |
 | `GITLEAKS_NO_CACHE=1` | turn off the scan cache |
-| `GITLEAKS_SKIP=1` | skip the scan with a warning |
+| `GITLEAKS_SKIP=1` | skip the scan with a warning (with `--json`, still prints a result: `"skipped": true` and no findings) |
 | `GITLEAKS_CONFIG`, `GITLEAKS_CONFIG_TOML` | gitleaks' own config variables |
 | `NO_COLOR`, `FORCE_COLOR`, `DEBUG=1` | output |
 
@@ -403,7 +405,7 @@ const result = await scan({ mode: "ci", base: "origin/main", reports: [{ format:
 console.log(result.findings.length, result.suppressed, result.engine.version);
 ```
 
-`scan()` returns findings with secrets intact; reports are redacted unless `includeSecrets` is set. Relative report paths resolve against `cwd`, and the returned `reportPaths` are absolute. Also exported: `writeReports`, `writeBaseline`, `redactFindings`, `resolveEngine`, `detectCi`. TypeScript types are included. Requiring the package has no side effects.
+`scan()` returns findings with secrets intact; reports are redacted unless `includeSecrets` is set. Relative report paths resolve against `cwd`, and the returned `reportPaths` are absolute. Also exported: `writeReports` (its `meta.root` lets SARIF reports include columns), `writeBaseline`, `redactFindings`, `resolveEngine`, `detectCi`. TypeScript types are included. Requiring the package has no side effects.
 
 ## Troubleshooting
 

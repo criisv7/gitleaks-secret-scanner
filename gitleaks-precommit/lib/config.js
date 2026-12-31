@@ -4,7 +4,7 @@ const fs = require("fs");
 const path = require("path");
 
 const { DIFF_MODES, OUTPUT_FORMATS, REPORT_FORMATS, DEFAULT_BASELINE_PATH } = require("./constants");
-const { UserError, isValidVersion, isWithin, realish } = require("./util");
+const { UserError, isValidVersion, isWithin, inGitPath, realish } = require("./util");
 
 // Wrapper commands that run instead of a scan.
 const COMMANDS = {
@@ -359,7 +359,8 @@ const readText = (file) => {
 
 // An unreadable or broken config must not silently drop its rules: an error, except for the diagnostic commands.
 // mayHoldConfig(text) false: the file cannot carry scanner settings (a package.json without the key), so it is skipped.
-const readJson = (file, warnings, lenient, mayHoldConfig = () => true) => {
+// errors: what a strict load would have thrown, recorded when lenient (for --doctor).
+const readJson = (file, warnings, lenient, mayHoldConfig = () => true, errors = []) => {
   let text = null;
   try {
     text = readText(file);
@@ -367,6 +368,7 @@ const readJson = (file, warnings, lenient, mayHoldConfig = () => true) => {
   } catch (err) {
     const msg = `Could not ${text === null ? "read" : "parse"} ${path.basename(file)} (${err.message}).`;
     if (lenient || (text !== null && !mayHoldConfig(text))) {
+      if (text === null || mayHoldConfig(text)) errors.push(msg);
       warnings.push(`${msg} Ignoring it.`);
       return null;
     }
@@ -418,7 +420,7 @@ const RC_CHECKS = {
 };
 
 // Validates one config source in place; repo files may not pick the executable.
-const checkRc = (obj, source, warnings, lenient) => {
+const checkRc = (obj, source, warnings, lenient, errors = []) => {
   if (!obj || typeof obj !== "object" || Array.isArray(obj)) {
     warnings.push(`Ignoring ${source}: expected a JSON object.`);
     return {};
@@ -437,19 +439,30 @@ const checkRc = (obj, source, warnings, lenient) => {
     if (!problem) continue;
     const msg = `Invalid "${key}" in ${source}: ${problem} (got ${JSON.stringify(out[key])}).`;
     if (!lenient) throw new UserError(msg, `Fix or remove "${key}" in ${source} (see README "Configuration").`);
+    errors.push(msg);
     warnings.push(msg);
     delete out[key];
   }
   return out;
 };
 
-const rcFrom = (root, warnings, lenient = false) => {
+// lstat, not existsSync: a dangling symlink is present but unreadable, so it fails closed instead of being skipped.
+const present = (p) => {
+  try {
+    fs.lstatSync(p);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+const rcFrom = (root, warnings, lenient = false, errors = []) => {
   const rcPath = path.join(root, ".gitleaksrc");
   const pkgPath = path.join(root, "package.json");
-  const rc = fs.existsSync(rcPath) ? readJson(rcPath, warnings, lenient) || {} : {};
-  const pkgJson = fs.existsSync(pkgPath) ? readJson(pkgPath, warnings, lenient, (t) => t.includes('"gitleaks-secret-scanner"')) || {} : {};
+  const rc = present(rcPath) ? readJson(rcPath, warnings, lenient, undefined, errors) || {} : {};
+  const pkgJson = present(pkgPath) ? readJson(pkgPath, warnings, lenient, (t) => t.includes('"gitleaks-secret-scanner"'), errors) || {} : {};
   const fromPkg = (pkgJson && pkgJson["gitleaks-secret-scanner"]) || {};
-  const merged = { ...checkRc(fromPkg, 'package.json "gitleaks-secret-scanner"', warnings, lenient), ...checkRc(rc, ".gitleaksrc", warnings, lenient) };
+  const merged = { ...checkRc(fromPkg, 'package.json "gitleaks-secret-scanner"', warnings, lenient, errors), ...checkRc(rc, ".gitleaksrc", warnings, lenient, errors) };
   const unknown = Object.keys(merged).filter((k) => !RC_KEYS.includes(k));
   if (unknown.length) warnings.push(`Ignoring unknown config key(s): ${unknown.join(", ")} (see README "Configuration").`);
   return merged;
@@ -459,6 +472,17 @@ const rcFrom = (root, warnings, lenient = false) => {
 const checkVersion = (v, source) => {
   if (v === null || v === undefined || v === "latest" || isValidVersion(v)) return v;
   throw new UserError(`Invalid gitleaks version "${v}" from ${source}.`, 'Use a version like 8.30.1, or "latest".');
+};
+
+// The repository's git dir and common dir (worktrees), plus any .git folder below root: a report there could replace a hook or .git/config.
+const inGitDir = (root, p) => {
+  if (inGitPath(root, p)) return true;
+  const { tryGit } = require("./git");
+  const dirs = ["--absolute-git-dir", "--git-common-dir"].map((flag) => (tryGit(["rev-parse", flag], { cwd: root }) || "").trim()).filter(Boolean);
+  return dirs.some((d) => {
+    const abs = path.resolve(root, d);
+    return isWithin(abs, p) || realish(abs) === realish(p);
+  });
 };
 
 // within: report paths from repository files must stay inside the repository (checked again when written).
@@ -472,6 +496,9 @@ const rcReports = (rc, abs = (p) => p, within = null) => {
     if (within && spec.path && !isWithin(within, spec.path)) {
       throw new UserError(`Refusing the report path "${r.path}" from .gitleaksrc/package.json: it is outside the repository.`, "Use a path inside the repository, or pass --report on the command line.");
     }
+    if (within && spec.path && inGitDir(within, spec.path)) {
+      throw new UserError(`Refusing the report path "${r.path}" from .gitleaksrc/package.json: it is inside the .git folder.`, "Use a path in the working tree, or pass --report on the command line.");
+    }
     return within && spec.path ? { ...spec, within } : spec;
   });
 };
@@ -484,7 +511,7 @@ const subfolderConfigs = (root, cwd) => {
   } catch {
     return [];
   }
-  if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) return [];
+  if (!rel || rel.split(path.sep)[0] === ".." || path.isAbsolute(rel)) return [];
   const found = [];
   const parts = rel.split(path.sep);
   for (let n = parts.length; n > 0; n--) {
@@ -508,7 +535,8 @@ const loadConfig = (argv, root = process.cwd(), env = process.env, cwd = process
   }
   // help and the diagnostic commands must work even with a broken config (bad keys become warnings).
   const lenient = ["help", "about", "doctor", "version", "engine-version"].includes(cli.commands[0]);
-  const rcRaw = rcFrom(root, warnings, lenient);
+  const configErrors = [];
+  const rcRaw = rcFrom(root, warnings, lenient, configErrors);
   const rcArgs = rcPassThrough(rcRaw.additionalArgs, warnings);
   // additionalArgs came after the wrapper's own flags, so their --config/-i/-b won: keep that order.
   const rc = { ...rcRaw, ...rcArgs.lifted };
@@ -526,6 +554,7 @@ const loadConfig = (argv, root = process.cwd(), env = process.env, cwd = process
     repoReports = cli.reports.length ? [] : rcReports(rc, abs, root);
   } catch (e) {
     if (!lenient) throw e;
+    configErrors.push(e.message);
     warnings.push(e.message);
   }
   const config = {
@@ -565,8 +594,14 @@ const loadConfig = (argv, root = process.cwd(), env = process.env, cwd = process
     yes: Boolean(cli.yes),
     keep: cli.keep,
     warnings,
+    configErrors,
   };
-  if (lenient) return config;
+  if (lenient) {
+    // Scans stop on these; --doctor reports them.
+    if (!DIFF_MODES.includes(config.diffMode)) configErrors.push(`Invalid diff mode "${config.diffMode}".`);
+    if (!OUTPUT_FORMATS.includes(config.format)) configErrors.push(`Unknown format "${config.format}" in config.`);
+    return config;
+  }
   if (!DIFF_MODES.includes(config.diffMode)) {
     throw new UserError(`Invalid --diff-mode "${config.diffMode}".`, `Use one of: ${DIFF_MODES.join(", ")}.`);
   }

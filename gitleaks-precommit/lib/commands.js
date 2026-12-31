@@ -39,11 +39,17 @@ const init = ({ cwd = process.cwd(), force = false } = {}) => {
     dir = G.repoRoot(cwd);
   } catch {}
   const target = path.join(dir, ".gitleaks.toml");
+  // A cloned repository can commit .gitleaks.toml as a symlink (even a dangling one): never write through it.
+  let link = false;
+  try {
+    link = fs.lstatSync(target).isSymbolicLink();
+  } catch {}
+  if (link) throw new UserError(`${target} is a symlink; --init does not write through it.`, "Remove the symlink (or edit the file it points to yourself), then re-run --init.");
   if (fs.existsSync(target) && !force) {
     out(`ℹ️  ${target} already exists (use --force to overwrite).`);
     return target;
   }
-  fs.copyFileSync(path.join(__dirname, "..", "templates", "gitleaks.toml"), target);
+  fs.writeFileSync(target, fs.readFileSync(path.join(__dirname, "..", "templates", "gitleaks.toml")), { flag: force ? "w" : "wx" });
   out(`✅ Created ${target} (extends the rules bundled with the gitleaks engine).`);
   return target;
 };
@@ -260,6 +266,9 @@ const doctor = async (config, { cwd = process.cwd() } = {}) => {
     bad("Cache directory not writable", `${C.cacheDir()} (${err.code || err.message}); set GITLEAKS_CACHE_DIR`);
   }
 
+  // Errors that every scan stops on (exit 2); --doctor only warned and dropped the key, so count them here.
+  for (const e of config.configErrors || []) bad("Scanner config invalid (scans stop with exit 2)", e);
+
   if (root) {
     let configPath = null;
     try {
@@ -281,7 +290,9 @@ const doctor = async (config, { cwd = process.cwd() } = {}) => {
     } else if (!configPath) {
       // findConfig leaves GITLEAKS_CONFIG(_TOML) to the engine: check what scans will really load.
       const envName = ["GITLEAKS_CONFIG", "GITLEAKS_CONFIG_TOML"].find((k) => process.env[k]);
-      if (!envName) ok("Config", "gitleaks default rules (run --init to customise)");
+      if (!envName) {
+        if (!(config.configErrors || []).length) ok("Config", "gitleaks default rules (run --init to customise)");
+      }
       else if (engine) {
         const empty = makeTempDir("doctor");
         try {

@@ -102,7 +102,7 @@ export function scan(options?: ScanOptions): Promise<ScanResult>;
 export function writeReports(
   reports: ReportSpec[],
   findings: Finding[],
-  meta: { mode?: string; engineVersion?: string | null; durationMs?: number; range?: ScanResult["range"]; head?: string; startedAt: Date; finishedAt: Date },
+  meta: { root?: string; mode?: string; engineVersion?: string | null; durationMs?: number; range?: ScanResult["range"]; head?: string; startedAt: Date; finishedAt: Date },
   secretOptions?: { includeSecrets?: boolean; redactPercent?: number },
 ): string[];
 export function writeBaseline(findings: Finding[], baselinePath: string, meta?: Record<string, unknown>): void;

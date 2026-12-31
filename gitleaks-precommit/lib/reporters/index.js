@@ -5,6 +5,8 @@ const { pathToFileURL } = require("url");
 
 const pkg = require("../../package.json");
 const { DEFAULT_REPORT_PATHS } = require("../constants");
+const fs = require("fs");
+const G = require("../git");
 const { sha256, safeWriteFile } = require("../util");
 const { renderHtml } = require("./html");
 
@@ -20,13 +22,17 @@ const redactSecret = (secret, percent) => {
 const rawDigests = new WeakMap();
 const secretDigest = (f) => rawDigests.get(f) || (f.Secret ? sha256(f.Secret) : "");
 
+// Free-text fields that can quote the secret: the matched text, the commit message, the source line.
+const TEXT_FIELDS = ["Match", "Message", "Line"];
+
 // Reports never carry raw secrets unless includeSecrets is set.
 const prepare = (findings, { includeSecrets = false, redactPercent = 100 } = {}) =>
   includeSecrets
     ? findings
     : findings.map((f) => {
         const red = redactSecret(f.Secret, redactPercent);
-        const out = { ...f, Secret: red, Match: f.Match && f.Secret ? f.Match.split(f.Secret).join(red) : f.Match };
+        const out = { ...f, Secret: red };
+        for (const k of TEXT_FIELDS) if (typeof f[k] === "string" && f[k] && f.Secret) out[k] = f[k].split(f.Secret).join(red);
         if (f.Secret) rawDigests.set(out, sha256(f.Secret));
         return out;
       });
@@ -74,7 +80,44 @@ const toJunit = (findings) => {
   );
 };
 
+// Source lines (Buffers) of a finding's file: the commit's blob, the index (staged), or the file on disk.
+const sourceLines = (f, meta, cache) => {
+  const rev = meta.mode === "ci" ? meta.head : f.Commit || (meta.mode === "staged" ? "" : null);
+  const key = `${rev === null ? "disk" : rev}:${f.File}`;
+  if (!cache.has(key)) {
+    let lines = null;
+    try {
+      lines = rev !== null && rev !== undefined ? G.blobLines(rev, f.File, meta.root) : G.splitLines(fs.readFileSync(path.resolve(meta.root, f.File)));
+    } catch {}
+    cache.set(key, lines);
+  }
+  return cache.get(key);
+};
+
+// SARIF counts columns in UTF-16 code units; gitleaks counts UTF-8 bytes. Converted from the source line when its
+// bytes at StartColumn are the match; null (columns left out) when the line cannot be read or does not match.
+const utf16Columns = (findings, meta) => {
+  if (!meta || !meta.root) return findings.map(() => null);
+  const cache = new Map();
+  return findings.map((f) => {
+    try {
+      const lines = sourceLines(f, meta, cache);
+      const start = lines && lines[f.StartLine - 1];
+      const end = lines && lines[(f.EndLine || f.StartLine) - 1];
+      const match = Buffer.from(String(f.Match || f.Secret || "").split("\n")[0]);
+      if (!start || !end || !match.length || !(f.StartColumn >= 1) || !(f.EndColumn >= 1) || f.EndColumn > end.length) return null;
+      if (start.indexOf(match, f.StartColumn - 1) !== f.StartColumn - 1) return null;
+      const u16 = (buf, bytes) => buf.subarray(0, bytes).toString("utf8").length;
+      return { startColumn: u16(start, f.StartColumn - 1) + 1, endColumn: u16(end, f.EndColumn) + 1 };
+    } catch {
+      return null;
+    }
+  });
+};
+
 const toSarif = (findings, meta) => {
+  // meta.columns: from writeReports (raw findings); otherwise computed here, from what the findings still hold.
+  const cols = (meta && meta.columns) || utf16Columns(findings, meta);
   const rules = [...new Map(findings.map((f) => [f.RuleID, { id: f.RuleID, name: f.RuleID, shortDescription: { text: f.Description || f.RuleID } }])).values()];
   return JSON.stringify(
     {
@@ -90,7 +133,8 @@ const toSarif = (findings, meta) => {
               rules,
             },
           },
-          results: findings.map((f) => ({
+          columnKind: "utf16CodeUnits",
+          results: findings.map((f, i) => ({
             ruleId: f.RuleID,
             level: "error",
             message: { text: `${f.RuleID} has detected a secret in ${f.File}.` },
@@ -101,8 +145,7 @@ const toSarif = (findings, meta) => {
                   region: {
                     startLine: f.StartLine || 1,
                     endLine: f.EndLine || f.StartLine || 1,
-                    startColumn: f.StartColumn || 1,
-                    endColumn: Math.max((f.EndColumn || 1) + 1, (f.StartColumn || 1) + 1),
+                    ...(cols[i] || {}),
                     snippet: { text: f.Secret || "" },
                   },
                 },
@@ -171,6 +214,8 @@ const RENDERERS = {
  */
 const writeReports = (reports, findings, meta, secretOpts, { cwd } = {}) => {
   const safe = prepare(findings, secretOpts);
+  // Columns are converted from the raw findings: the match is needed to check the source line, and is redacted in `safe`.
+  if (reports.some((r) => r.format === "sarif")) meta = { ...meta, columns: utf16Columns(findings, meta) };
   return reports.map(({ format, path: p, within }) => {
     const rel = p || DEFAULT_REPORT_PATHS[format];
     const out = cwd ? path.resolve(cwd, rel) : rel;

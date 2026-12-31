@@ -90,6 +90,18 @@ These fixes were planned as a 2.1.2 hotfix; they ship in 3.0.0-beta.1 instead, s
 - An interrupted scan (Ctrl-C, SIGTERM, a cancelled CI job, an editor or agent timeout) removes its temporary copies of the scanned files and stops the engine. A temp folder that cannot be deleted (a Windows antivirus lock) no longer crashes the scan.
 - The Node.js API's `scan({ cwd, reports })` writes relative report paths under `cwd`, like every other path option, and returns absolute `reportPaths`.
 - `index.d.ts` no longer needs `@types/node`.
+- A 2.x hook line with shell operators (`npx gitleaks-secret-scanner || exit 1`, a trailing `&&` or `\`) keeps them outside the monorepo `cd` subshell when upgraded, so `|| exit 1` still blocks the commit and a trailing `&&` is no longer a syntax error. A pinned 2.x line (`npx gitleaks-secret-scanner@2.1.1`) or one with npx options (`npx -y ...`) becomes this version's pinned command instead of `...@3.0.0-beta.1@2.1.1`.
+- `--setup-husky` refuses (without `--force`) when husky's `core.hooksPath` would silently stop hooks that run today (`.git/hooks/*`, a `core.hooksPath` folder such as `.githooks`, a global hooks path); with `--force` it lists them.
+- `--setup-husky` finds husky hoisted to a workspace root's `node_modules` (npm/yarn workspaces) instead of running `npm install` in the workspace and then saying husky is not installed.
+- `--setup-husky` stops with exit 2 when husky skipped its install (`HUSKY=0`, no `.git`, a git config error) and shows husky's message, instead of reporting success for a hook git never runs.
+- `--setup-git-hook` recognises husky with a custom folder (`core.hooksPath=<dir>/_`) and points to `--setup-husky` instead of overwriting husky's generated wrapper with `--force`.
+- A hook comment that only starts with `# gitleaks-secret-scanner` no longer counts as an installed hook: setup no longer says "Already configured" (even with `--force`) and `--doctor` no longer reports "Git hook installed".
+- `--doctor` counts an unparsable or mistyped `.gitleaksrc` / `package.json` config (and an invalid `diffMode` or `format`) as a problem (exit 2) instead of printing "gitleaks default rules" and "All checks passed" for a setup on which every scan stops.
+- `history --depth <n>` on an unborn branch (a new repository, `git checkout --orphan`) reports nothing to scan (exit 0) instead of a git failure with a `git fsck` hint.
+- SARIF regions use UTF-16 columns (`columnKind: utf16CodeUnits`), converted from the source line, so code-scanning highlights are no longer shifted on lines with non-ASCII text. Columns are left out when the line cannot be read.
+- With `GITLEAKS_SKIP=1`, `--json` and `--format gitlab` still print a valid document (`"skipped": true`, no findings), so the VS Code extension no longer shows "Unexpected end of JSON input".
+- An `.gitleaksrc` report path under a dangling symlinked folder, or one that cannot be written, is reported as a path problem (exit 2) instead of "Unexpected error ... report it".
+- A sub-folder whose name starts with `..` (`..pkg`) gets the sub-folder config warning.
 
 ### Security
 - **A repository can no longer choose the executable.** `binaryPath` in `.gitleaksrc` / `package.json` is ignored with a warning (use `GITLEAKS_BINARY`), and a crafted `version` such as `8.30.1/../../x` can no longer point outside the cache to a binary committed in the repo.
@@ -107,6 +119,8 @@ These fixes were planned as a 2.1.2 hotfix; they ship in 3.0.0-beta.1 instead, s
 - On `pull_request_target` the Action scans the PR head instead of the base branch.
 - A repository's `"warnOnly": true` can no longer turn the Action (`fail-on-findings: true`) or the GitLab component (`allow-failure: false`) green while secrets are found; the Action's `exit-code` output is `1` whenever there are findings.
 - The Action ignores `GITLEAKS_SKIP=1` (meant for git hooks, often set workflow-wide), so a step can no longer report "No secrets found" without scanning. Use the step's `if:` to skip it.
+- The GitLab component ignores `GITLEAKS_SKIP=1` too, and fails when the Secret Detection report was not written. A pipeline-wide `GITLEAKS_SKIP=1` made the job pass without scanning. Use `rules:` to skip the job.
+- The VS Code extension no longer writes the reports listed in a repository's `.gitleaksrc` / `package.json` on every save, which overwrote CI or hook reports with a one-file scan (raw secrets with `includeSecrets`).
 - The VS Code extension runs the CLI without a shell, so file names can't inject commands.
 - `GITHUB_TOKEN` is only sent to `api.github.com`; HTTPS-to-HTTP redirects are refused.
 - CSV reports are safe against formula injection; the HTML report runs one hashed inline script under a strict CSP.
@@ -124,6 +138,13 @@ These fixes were planned as a 2.1.2 hotfix; they ship in 3.0.0-beta.1 instead, s
 - `--diff-mode ci` and `files` also scan separately paths that only the filesystem folds together (`ſecrets.env` / `secrets.env`), and files are created exclusively, so one can never overwrite and hide another.
 - The AI agent hook exits 2 (blocks the edit) on any unexpected error; exit 1 would let the edit through.
 - The GitLab component installs the scanner, and keeps the engine and npm caches, in a per-job folder outside the checkout and no longer uses a GitLab `cache:`. A merge request could commit `.gitleaks-cache/v<version>/` with its own verification marker (plus a `.gitleaksrc` `version`), or an npx install under `.npm/_npx/` or an `.npmrc`, and choose the code that ran as the scanner, which then also poisoned the shared cache for other merge requests.
+- gitleaks reads history with git's output pinned (`color.ui=never`, `diff.noprefix=false`, `a/`/`b/` prefixes, full commit ids, default log format). With `color.ui=always` in a user's git config, `staged`, `all`, `push` and `history` scans found nothing, exited 0 and cached the change as clean; with `diff.noprefix=true` findings lost their first folder, so an anchored allowlist path (`^tests/fixtures/`) hid a secret in `deploy/tests/fixtures/`. With `log.showRoot=false`, `history` scans skipped the first commit's diff and missed its secrets; `log.showRoot` is now pinned too. A new test runs every git-based mode under 24 such settings, one at a time and all together.
+- Report paths from `.gitleaksrc` / `package.json` may not point into `.git` (the git dir and common dir included): a committed `{"reports":["json=.git/hooks/pre-commit"]}` replaced the scanner's own hook with a non-executable file on the first clean scan, so later commits went through unscanned, and `csv=.git/config` broke git.
+- `--setup-husky` refuses a `.husky/<hook>` symlink (or a symlinked `.husky`) that points outside the repository, so a cloned repository can no longer make it append to, and chmod 755, a file such as `~/.bashrc`. Appending to an existing hook only adds execute bits where read bits are set.
+- `--init` refuses a `.gitleaks.toml` symlink, dangling or not, even with `--force`, so a cloned repository can no longer make it create or overwrite a file outside the repository.
+- A dangling `.gitleaksrc` (or `package.json`) symlink stops scans (exit 2) like any unreadable config, instead of being skipped so the scan ran with the default rules.
+- JSON and CSV reports and `--json` output redact the secret in the commit `Message` too (as in `Match`), not only in `Secret`.
+- The AI agent hook blocks a `Write`/`Edit`/`MultiEdit`/`NotebookEdit` payload it cannot read (no `file_path`, `content`/`new_string`/`new_source` not a string, `edits` not an array, `tool_input` not an object), as documented, instead of allowing it unscanned. Deleting a notebook cell is still allowed.
 
 ### Migrating from 2.x
 

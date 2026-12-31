@@ -370,6 +370,11 @@ const scanCi = async (ctx) => {
 
 const scanHistory = async (ctx) => {
   const depth = ctx.opts.depth;
+  // --depth walks back from HEAD; an unborn HEAD (new repo, orphan branch) has nothing to walk, which git reports as fatal.
+  if (depth && !G.hasCommit("HEAD", ctx.root)) {
+    ctx.log("HEAD has no commits yet: nothing to scan.");
+    return { findings: [] };
+  }
   ctx.log(depth ? `Scanning the last ${depth} commit(s)...` : `Scanning full history (${G.commitCount("--all", ctx.root)} commits)...`);
   // Without log options gitleaks runs `--full-history --all`; keep that when adding the merge diff option.
   const logOpts = depth ? `--max-count=${depth}` : "--full-history --all";

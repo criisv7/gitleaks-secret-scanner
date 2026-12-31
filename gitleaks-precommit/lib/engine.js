@@ -19,6 +19,37 @@ const ENGINE_HINT = "gitleaks rejected the scan: check your gitleaks config (GIT
 
 const GIT_HINT = "Check the repository with git fsck; in a partial or shallow clone make sure the remote is reachable (or fetch the missing objects), then scan again.";
 
+// gitleaks parses its own `git log -p`: pin the settings that change that output (colour, path prefixes, header format, root commit diff).
+const ENGINE_GIT_CONFIG = [
+  ["color.ui", "never"],
+  ["color.diff", "never"],
+  ["diff.noprefix", "false"],
+  ["diff.mnemonicPrefix", "false"],
+  ["diff.srcPrefix", "a/"],
+  ["diff.dstPrefix", "b/"],
+  ["diff.relative", "false"],
+  ["diff.suppressBlankEmpty", "false"],
+  ["log.abbrevCommit", "false"],
+  ["log.showSignature", "false"],
+  ["log.showRoot", "true"],
+  ["log.decorate", "false"],
+  ["log.date", "default"],
+  ["format.pretty", "medium"],
+];
+
+// Appends ENGINE_GIT_CONFIG after any GIT_CONFIG_KEY_n the caller already set, so later entries win.
+const engineEnv = (env = process.env) => {
+  const n = /^\d+$/.test(env.GIT_CONFIG_COUNT || "") ? Number(env.GIT_CONFIG_COUNT) : 0;
+  const out = { ...env, GIT_CONFIG_COUNT: String(n + ENGINE_GIT_CONFIG.length) };
+  ENGINE_GIT_CONFIG.forEach(([k, v], i) => {
+    out[`GIT_CONFIG_KEY_${n + i}`] = k;
+    out[`GIT_CONFIG_VALUE_${n + i}`] = v;
+  });
+  // `git -c` from a parent git (a hook) arrives as GIT_CONFIG_PARAMETERS, which git reads after GIT_CONFIG_COUNT.
+  if (env.GIT_CONFIG_PARAMETERS) out.GIT_CONFIG_PARAMETERS = `${env.GIT_CONFIG_PARAMETERS} ${ENGINE_GIT_CONFIG.map(([k, v]) => `'${k}'='${v}'`).join(" ")}`;
+  return out;
+};
+
 const supportsSubcommands = (version) => !version || compareVersions(version, SUBCOMMANDS_MIN_VERSION) >= 0;
 
 /**
@@ -57,7 +88,7 @@ const runEngine = ({ binaryPath, version, target, cwd, configPath, passThrough =
       ...passThrough,
     ];
     // Engine stdout is never shown: with -v it would print raw secrets. --verbose streams its logs (stderr).
-    const child = spawn(binaryPath, args, { cwd, stdio: ["ignore", "ignore", "pipe"] });
+    const child = spawn(binaryPath, args, { cwd, env: engineEnv(), stdio: ["ignore", "ignore", "pipe"] });
     const untrack = trackChild(child);
     let stderr = "";
     child.stderr.on("data", (d) => {
@@ -89,4 +120,4 @@ const runEngine = ({ binaryPath, version, target, cwd, configPath, passThrough =
     });
   });
 
-module.exports = { runEngine, targetArgs, supportsSubcommands, EngineError };
+module.exports = { runEngine, targetArgs, supportsSubcommands, EngineError, engineEnv, ENGINE_GIT_CONFIG };

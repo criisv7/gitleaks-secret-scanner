@@ -69,9 +69,14 @@ const spawnSpec = (cli, args, { comspec = process.env.comspec || "cmd.exe" } = {
   return { command: comspec, args: ["/d", "/s", "/c", `"${line}"`], options: { shell: false, windowsVerbatimArguments: true } };
 };
 
-/** CLI arguments for scanning given files (absolute paths) or the uncommitted changes. */
-const scanArgs = ({ files, extra = [] }) =>
-  files ? ["--diff-mode", "files", "--json", "--no-annotations", ...extra, "--", ...files] : ["--diff-mode", "all", "--json", "--no-annotations", "--no-cache", ...extra];
+/**
+ * CLI arguments for scanning given files (absolute paths) or the uncommitted changes.
+ * `report`: a throwaway file for the one report written, so the repository's configured reports are not overwritten.
+ */
+const scanArgs = ({ files, extra = [], report }) => {
+  const own = report ? ["--report", `json=${report}`] : [];
+  return files ? ["--diff-mode", "files", "--json", "--no-annotations", ...own, ...extra, "--", ...files] : ["--diff-mode", "all", "--json", "--no-annotations", "--no-cache", ...own, ...extra];
+};
 
 /** Parses the CLI's --json output. Throws with the CLI's message on errors (exit 2). */
 const parseResult = (stdout, stderr, code) => {

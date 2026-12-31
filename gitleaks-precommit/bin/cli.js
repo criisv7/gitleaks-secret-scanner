@@ -73,11 +73,14 @@ const printFindings = (result) => {
 };
 
 const runScan = async (config) => {
+  const machine = config.format === "json" || config.format === "gitlab";
   if (process.env.GITLEAKS_SKIP === "1") {
     process.stderr.write(err.yellow("⚠️  GITLEAKS_SKIP=1: secret scan skipped.\n"));
+    // Machine formats still get a valid document: callers parse stdout (the VS Code extension does).
+    if (config.format === "json") process.stdout.write(`${JSON.stringify({ scanner: pkg.version, skipped: true, mode: config.diffMode, findings: [] }, null, 2)}\n`);
+    if (config.format === "gitlab") process.stdout.write(`${RENDERERS.gitlab([], { mode: config.diffMode, startedAt: new Date(), finishedAt: new Date() })}\n`);
     return EXIT.CLEAN;
   }
-  const machine = config.format === "json" || config.format === "gitlab";
   const log = config.quiet || machine ? () => {} : (m) => process.stderr.write(`${err.dim(m)}\n`);
   const startedAt = new Date();
   const result = await api.scan({
@@ -107,7 +110,7 @@ const runScan = async (config) => {
   }
 
   const secretOpts = { includeSecrets: config.includeSecrets, redactPercent: config.redactPercent };
-  const meta = { mode: result.mode, engineVersion: result.engine.version, durationMs: result.durationMs, range: result.range, head: result.range && result.range.head, startedAt, finishedAt };
+  const meta = { root: result.root, mode: result.mode, engineVersion: result.engine.version, durationMs: result.durationMs, range: result.range, head: result.range && result.range.head, startedAt, finishedAt };
   const written = writeReports(config.reports, result.findings, meta, secretOpts);
 
   const annotate = config.format === "github" || (process.env.GITHUB_ACTIONS === "true" && config.annotations && config.format === "pretty");

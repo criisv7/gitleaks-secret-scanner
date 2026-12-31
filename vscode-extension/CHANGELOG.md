@@ -11,6 +11,9 @@
 - Highlights land on the secret on the first line of a file with a UTF-8 BOM.
 - "Ignore this finding" is not offered, and writes nothing, for a finding whose file name has a line break, leading or trailing spaces, or starts with `#`. Such a fingerprint was written to `.gitleaksignore` as several lines, which could ignore a secret in a different file while the clicked finding stayed reported.
 
+- "Scan Uncommitted Changes" runs from the active file's git repository, like file scans. With the workspace folder as the repository's parent it failed with "Not inside a git repository", and with a repository nested in the workspace's repository it scanned the outer one and missed the active file's changes.
+- Scans no longer write the reports listed in the repository's `.gitleaksrc` or `package.json` (`reports`, `htmlReport`, `reportFormat`). Every save overwrote them with a one-file scan, with raw secrets when `includeSecrets` was set. The extension reads the CLI's `--json` output only.
+
 ## 0.1.0
 
 - First release: scan files on save (and optionally on open), scan uncommitted changes, diagnostics in the Problems panel, quick fixes to add a `gitleaks:allow` comment or a `.gitleaksignore` entry.

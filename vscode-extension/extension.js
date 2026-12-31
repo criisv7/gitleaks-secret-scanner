@@ -111,16 +111,31 @@ const failed = (e) => {
 
 const cliFor = (anchor) => L.resolveCli({ setting: cfg().get("command", ""), workspaceRoot: folderFor(anchor), onPath });
 
+const isFile = (uri) => uri.scheme === "file" && Boolean(fs.statSync(uri.fsPath, { throwIfNoEntry: false })?.isFile());
+
+// The CLI writes its report to a temp file that is then removed: the repository's configured reports are left alone.
+const withReport = async (fn) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gss-report-"));
+  try {
+    return await fn(path.join(dir, "report.json"));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+};
+
 const scan = async (uris, { changes = false } = {}) => {
   const anchor = uris && uris[0];
-  // A file is scanned from its own repository, so that repo's config, .gitleaksignore and fingerprints apply.
-  const cwd = anchor && !changes ? L.scanCwd(anchor.fsPath, vscode.workspace.getWorkspaceFolder(anchor) && folderFor(anchor)) : folderFor(anchor) || (anchor && path.dirname(anchor.fsPath));
+  // A file, and the changes around the active file, are scanned from its own repository, so that repo's config, .gitleaksignore and fingerprints apply.
+  let cwd;
+  if (anchor && !changes) cwd = L.scanCwd(anchor.fsPath, vscode.workspace.getWorkspaceFolder(anchor) && folderFor(anchor));
+  else if (anchor && isFile(anchor)) cwd = L.scanCwd(anchor.fsPath, folderFor(anchor));
+  else cwd = folderFor(anchor) || (anchor && path.dirname(anchor.fsPath));
   if (!cwd) return;
   const cli = cliFor(anchor);
   if (!cli) return notFound();
-  const args = L.scanArgs({ files: changes ? null : uris.map((u) => u.fsPath), extra: cfg().get("args", []) });
+  const files = changes ? null : uris.map((u) => u.fsPath);
   try {
-    const { root, findings } = await run(cli, args, cwd);
+    const { root, findings } = await withReport((report) => run(cli, L.scanArgs({ files, extra: cfg().get("args", []), report }), cwd));
     const folders = (vscode.workspace.workspaceFolders || []).map((f) => f.uri.fsPath);
     const grouped = L.byFile(root, findings, { requested: changes ? [] : uris.map((u) => u.fsPath), folders });
     if (changes) diagnostics.clear();
@@ -140,7 +155,7 @@ const scanText = async (doc) => {
   const file = path.join(dir, path.basename(doc.uri.path).replace(/[^\w.-]/g, "_") || "untitled");
   try {
     fs.writeFileSync(file, doc.getText());
-    const { findings } = await run(cli, L.scanArgs({ files: [file], extra: cfg().get("args", []) }), folderFor(doc.uri) || dir);
+    const { findings } = await withReport((report) => run(cli, L.scanArgs({ files: [file], extra: cfg().get("args", []), report }), folderFor(doc.uri) || dir));
     diagnostics.set(doc.uri, toDiagnostics(null, null, findings, (i) => (i < doc.lineCount ? doc.lineAt(i).text : undefined)));
     return findings.length;
   } catch (e) {

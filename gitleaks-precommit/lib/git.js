@@ -359,6 +359,7 @@ module.exports = {
   fetchCommit,
   writeBlobsAt,
   blobLines,
+  splitLines,
   blobsLines,
   mergeMap,
   blameLines,

@@ -110,25 +110,32 @@ const safeWriteFile = (file, data, { within } = {}) => {
   if (within && !isWithin(within, abs)) {
     throw new UserError(`Refusing to write ${file}: it is outside ${within}.`, "Paths in .gitleaksrc / package.json must stay inside the repository. Use a command-line flag for other locations.");
   }
-  fs.mkdirSync(path.dirname(abs), { recursive: true });
-  if (within && !isWithin(within, abs)) throw new UserError(`Refusing to write ${file}: a symlinked folder points outside ${within}.`);
+  if (within && inGitPath(within, abs)) throw new UserError(`Refusing to write ${file}: it is inside a .git folder.`, "Paths in .gitleaksrc / package.json must be in the working tree. Use a command-line flag for other locations.");
   const tmp = `${abs}.gss-${process.pid}-${crypto.randomBytes(4).toString("hex")}.tmp`;
   try {
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    if (within && (!isWithin(within, abs) || inGitPath(within, abs))) throw new UserError(`Refusing to write ${file}: a symlinked folder points outside ${within}.`);
     fs.writeFileSync(tmp, data, { flag: "wx" });
     fs.renameSync(tmp, abs);
   } catch (err) {
     rmQuiet(tmp);
-    throw err;
+    if (err instanceof UserError) throw err;
+    // A dangling symlinked folder, a file where a folder should be, no permission: a path problem, not a bug.
+    throw new UserError(`Could not write ${file}: ${err.message}`, "Check the report / baseline path (and any symlinked folder on it).");
   }
 };
 
 // Real path of `p`, or of its nearest existing folder plus the rest (a file not written yet).
-const realish = (p) => {
+// A dangling symlink is followed to where it points, so a link to a missing folder outside is still outside.
+const realish = (p, hops = 0) => {
   try {
     return fs.realpathSync.native(p);
   } catch {
+    try {
+      if (hops < 40 && fs.lstatSync(p).isSymbolicLink()) return realish(path.resolve(path.dirname(p), fs.readlinkSync(p)), hops + 1);
+    } catch {}
     const parent = path.dirname(p);
-    return parent === p ? p : path.join(realish(parent), path.basename(p));
+    return parent === p ? p : path.join(realish(parent, hops), path.basename(p));
   }
 };
 
@@ -136,6 +143,13 @@ const isWithin = (root, abs) => {
   const rel = path.relative(realish(path.resolve(root)), realish(path.resolve(abs)));
   return rel !== "" && rel.split(path.sep)[0] !== ".." && !path.isAbsolute(rel);
 };
+
+// True when abs (symlinks resolved) sits in a .git folder below root: git's own files are never report targets.
+const inGitPath = (root, abs) =>
+  path
+    .relative(realish(path.resolve(root)), realish(path.resolve(abs)))
+    .split(path.sep)
+    .some((s) => s.toLowerCase() === ".git");
 
 const toPosix = (p) => p.split(path.sep).join("/");
 
@@ -169,6 +183,7 @@ module.exports = {
   trackChild,
   safeWriteFile,
   isWithin,
+  inGitPath,
   realish,
   toPosix,
   useColor,
