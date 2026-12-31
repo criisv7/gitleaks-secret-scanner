@@ -13,6 +13,9 @@
 
 - "Scan Uncommitted Changes" runs from the active file's git repository, like file scans. With the workspace folder as the repository's parent it failed with "Not inside a git repository", and with a repository nested in the workspace's repository it scanned the outer one and missed the active file's changes.
 - Scans no longer write the reports listed in the repository's `.gitleaksrc` or `package.json` (`reports`, `htmlReport`, `reportFormat`). Every save overwrote them with a one-file scan, with raw secrets when `includeSecrets` was set. The extension reads the CLI's `--json` output only.
+- With `GITLEAKS_SKIP=1` in VS Code's environment (for example exported in the shell profile, then `code .`), scans report "GITLEAKS_SKIP=1 is set in VS Code's environment: nothing was scanned" and keep the existing diagnostics. They showed "no secrets found" without scanning and removed the file's findings on save.
+- "Scan Uncommitted Changes" with no file editor active (none, or an untitled document) scans the git repositories below a workspace folder that is their parent folder, and every workspace folder in a multi-root workspace. It failed with "Not inside a git repository".
+- "Scan Uncommitted Changes" replaces only the diagnostics of the repository it scanned. It cleared every file's findings, so a scan from one repository hid another repository's uncommitted secrets in the Problems panel.
 
 ## 0.1.0
 

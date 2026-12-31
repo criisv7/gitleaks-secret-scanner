@@ -36,7 +36,7 @@ The extension runs code from your workspace (`node_modules`), so it is disabled 
 ## Commands
 
 - **Gitleaks: Scan Current File for Secrets**
-- **Gitleaks: Scan Uncommitted Changes for Secrets**
+- **Gitleaks: Scan Uncommitted Changes for Secrets**: the active file's repository; with no file open, the repositories in (or below) each workspace folder.
 - **Gitleaks: Clear Secret Findings**
 
 ## License

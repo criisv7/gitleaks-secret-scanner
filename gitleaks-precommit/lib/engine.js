@@ -37,16 +37,22 @@ const ENGINE_GIT_CONFIG = [
   ["format.pretty", "medium"],
 ];
 
+// git variables that name paths, which git resolves against the cwd: the engine runs elsewhere (-C <gitdir>).
+const GIT_PATH_VARS = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY"];
+
 // Appends ENGINE_GIT_CONFIG after any GIT_CONFIG_KEY_n the caller already set, so later entries win.
-const engineEnv = (env = process.env) => {
+const engineEnv = (env = process.env, base = process.cwd()) => {
   const n = /^\d+$/.test(env.GIT_CONFIG_COUNT || "") ? Number(env.GIT_CONFIG_COUNT) : 0;
   const out = { ...env, GIT_CONFIG_COUNT: String(n + ENGINE_GIT_CONFIG.length) };
   ENGINE_GIT_CONFIG.forEach(([k, v], i) => {
     out[`GIT_CONFIG_KEY_${n + i}`] = k;
     out[`GIT_CONFIG_VALUE_${n + i}`] = v;
   });
-  // `git -c` from a parent git (a hook) arrives as GIT_CONFIG_PARAMETERS, which git reads after GIT_CONFIG_COUNT.
-  if (env.GIT_CONFIG_PARAMETERS) out.GIT_CONFIG_PARAMETERS = `${env.GIT_CONFIG_PARAMETERS} ${ENGINE_GIT_CONFIG.map(([k, v]) => `'${k}'='${v}'`).join(" ")}`;
+  // Also GIT_CONFIG_PARAMETERS (after a parent `git -c`), in the 'key=value' form every git reads: git < 2.31 ignores GIT_CONFIG_COUNT.
+  out.GIT_CONFIG_PARAMETERS = [env.GIT_CONFIG_PARAMETERS, ...ENGINE_GIT_CONFIG.map(([k, v]) => `'${k}=${v}'`)].filter(Boolean).join(" ");
+  // `git --git-dir=.git commit` hands hooks a relative GIT_DIR: make such paths absolute against the wrapper's cwd.
+  for (const k of GIT_PATH_VARS) if (env[k] && !path.isAbsolute(env[k])) out[k] = path.resolve(base, env[k]);
+  if (env.GIT_ALTERNATE_OBJECT_DIRECTORIES) out.GIT_ALTERNATE_OBJECT_DIRECTORIES = env.GIT_ALTERNATE_OBJECT_DIRECTORIES.split(path.delimiter).map((d) => (d ? path.resolve(base, d) : d)).join(path.delimiter);
   return out;
 };
 

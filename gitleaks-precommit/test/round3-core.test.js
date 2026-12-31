@@ -92,7 +92,7 @@ describe("hook setup", () => {
     const repo = h.mkRepo();
     h.write(repo, "package.json", '{ "name": "x" }\n');
     h.write(repo, "node_modules/husky/package.json", JSON.stringify({ version: "9.1.7", bin: { husky: "bin.js" } }));
-    h.write(repo, "node_modules/husky/bin.js", 'require("child_process").execFileSync("git", ["config", "core.hooksPath", ".husky/_"]);\n');
+    h.write(repo, "node_modules/husky/bin.js", 'require("fs").mkdirSync(".husky/_", { recursive: true }); require("fs").writeFileSync(".husky/_/h", "");\nrequire("child_process").execFileSync("git", ["config", "core.hooksPath", ".husky/_"]);\n');
     return repo;
   };
 

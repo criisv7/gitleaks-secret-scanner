@@ -382,7 +382,9 @@ const LEGACY_TOML_VERSION = /^\s*version\s*=\s*["']([^"']+)["']/m;
 const tomlVersion = (root) => {
   for (const name of [".gitleaks.toml", "gitleaks.toml", ".gitleaks/config.toml"]) {
     const p = path.join(root, name);
-    if (!fs.existsSync(p)) continue;
+    if (!present(p)) continue;
+    // A folder or dangling symlink: scans report it (findConfig), --doctor and --init still run.
+    if (!isRegularFile(p)) return null;
     const head = fs.readFileSync(p, "utf8").split(/^\s*\[/m)[0];
     const m = LEGACY_TOML_VERSION.exec(head);
     return m ? m[1] : null;
@@ -451,6 +453,14 @@ const present = (p) => {
   try {
     fs.lstatSync(p);
     return true;
+  } catch {
+    return false;
+  }
+};
+
+const isRegularFile = (p) => {
+  try {
+    return fs.statSync(p).isFile();
   } catch {
     return false;
   }
@@ -613,4 +623,4 @@ const loadConfig = (argv, root = process.cwd(), env = process.env, cwd = process
   return config;
 };
 
-module.exports = { parseArgs, loadConfig, parseReportSpec, tomlVersion, RC_KEYS, ENGINE_SUBCOMMANDS, RESERVED_ENGINE_FLAGS };
+module.exports = { parseArgs, loadConfig, parseReportSpec, tomlVersion, inGitDir, RC_KEYS, ENGINE_SUBCOMMANDS, RESERVED_ENGINE_FLAGS };

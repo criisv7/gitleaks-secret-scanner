@@ -45,6 +45,7 @@ const init = ({ cwd = process.cwd(), force = false } = {}) => {
     link = fs.lstatSync(target).isSymbolicLink();
   } catch {}
   if (link) throw new UserError(`${target} is a symlink; --init does not write through it.`, "Remove the symlink (or edit the file it points to yourself), then re-run --init.");
+  if (fs.existsSync(target) && !fs.statSync(target).isFile()) throw new UserError(`${target} is not a file (a folder?); --init does not replace it.`, "Remove or rename it, then re-run --init.");
   if (fs.existsSync(target) && !force) {
     out(`ℹ️  ${target} already exists (use --force to overwrite).`);
     return target;
@@ -271,9 +272,11 @@ const doctor = async (config, { cwd = process.cwd() } = {}) => {
 
   if (root) {
     let configPath = null;
+    let configFailed = false;
     try {
       configPath = findConfig(root, config.configPath);
     } catch (err) {
+      configFailed = true;
       bad("Config file", err.message);
     }
     if (configPath && engine) {
@@ -287,7 +290,7 @@ const doctor = async (config, { cwd = process.cwd() } = {}) => {
       } finally {
         removeDir(empty);
       }
-    } else if (!configPath) {
+    } else if (!configPath && !configFailed) {
       // findConfig leaves GITLEAKS_CONFIG(_TOML) to the engine: check what scans will really load.
       const envName = ["GITLEAKS_CONFIG", "GITLEAKS_CONFIG_TOML"].find((k) => process.env[k]);
       if (!envName) {

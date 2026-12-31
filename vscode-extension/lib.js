@@ -85,6 +85,8 @@ const parseResult = (stdout, stderr, code) => {
     throw new Error(msg ? msg.replace(/^✖\s*/, "") : `gitleaks-secret-scanner exited with code ${code}.`);
   }
   const doc = JSON.parse(stdout);
+  // GITLEAKS_SKIP=1 in VS Code's environment: nothing was scanned, so it must not read as "no secrets".
+  if (doc.skipped) throw new Error("GITLEAKS_SKIP=1 is set in VS Code's environment: nothing was scanned.");
   return { root: doc.root, findings: Array.isArray(doc.findings) ? doc.findings : [] };
 };
 
@@ -114,6 +116,35 @@ const scanCwd = (file, folder, exists = fs.existsSync) => {
     if (path.dirname(dir) === dir) break;
   }
   return folder || path.dirname(file);
+};
+
+/** The git repository containing dir (dir itself or a parent), or null. */
+const gitRoot = (dir, exists = fs.existsSync) => {
+  for (let d = dir; ; d = path.dirname(d)) {
+    if (exists(path.join(d, ".git"))) return d;
+    if (path.dirname(d) === d) return null;
+  }
+};
+
+const SKIP_DIRS = new Set(["node_modules", "vendor", "dist", "build", "out"]);
+
+/** Git repositories at or below dir, up to `depth` folder levels down (dot-folders and dependency folders skipped). */
+const reposBelow = (dir, depth = 3) => {
+  if (fs.existsSync(path.join(dir, ".git"))) return [dir];
+  if (depth <= 0) return [];
+  let entries;
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  return entries.filter((e) => e.isDirectory() && !e.name.startsWith(".") && !SKIP_DIRS.has(e.name)).flatMap((e) => reposBelow(path.join(dir, e.name), depth - 1));
+};
+
+/** True when file is root itself or inside it. */
+const isUnder = (file, root) => {
+  const rel = path.relative(root, file);
+  return rel === "" || (!!rel && !rel.startsWith("..") && !path.isAbsolute(rel));
 };
 
 /** UTF-16 offset (VS Code column) of a UTF-8 byte offset (gitleaks column) in a line; the byte offset itself without the text. */
@@ -217,4 +248,4 @@ const allowSuffix = (languageId, lineText) => {
   return `${/\s$/.test(lineText) || lineText === "" ? "" : " "}${tok} gitleaks:allow`;
 };
 
-module.exports = { splitCommand, resolveCli, spawnSpec, utf16Col, hasBom, scanCwd, scanArgs, parseResult, findingRange, byFile, toEditorPath, message, ignorable, addIgnoreLine, allowSuffix, commentFor };
+module.exports = { splitCommand, resolveCli, spawnSpec, utf16Col, hasBom, scanCwd, gitRoot, reposBelow, isUnder, scanArgs, parseResult, findingRange, byFile, toEditorPath, message, ignorable, addIgnoreLine, allowSuffix, commentFor };

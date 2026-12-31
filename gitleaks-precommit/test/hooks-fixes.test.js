@@ -136,7 +136,7 @@ describe("hook setup", () => {
     h.write(project, "package.json", '{ "name": "x" }\n');
     h.write(project, "node_modules/husky/package.json", '{ "version": "9.1.7" }\n');
     const argsFile = path.join(repo, "husky-args");
-    const bin = h.write(project, "node_modules/.bin/husky", `#!/bin/sh\nprintf '%s|' "$PWD" "$#" "$@" > "${argsFile}"\ngit config core.hooksPath "\${1:-.husky}/_"\n`);
+    const bin = h.write(project, "node_modules/.bin/husky", `#!/bin/sh\nprintf '%s|' "$PWD" "$#" "$@" > "${argsFile}"\nmkdir -p "\${1:-.husky}/_" && : > "\${1:-.husky}/_/h"\ngit config core.hooksPath "\${1:-.husky}/_"\n`);
     fs.chmodSync(bin, 0o755);
     await h.withEnv({ GIT_CONFIG_GLOBAL: h.EMPTY_GITCONFIG, GIT_CONFIG_NOSYSTEM: "1" }, () => hooks.setupHusky({ cwd: project, install: false, log: () => {} }));
     const { prepare } = JSON.parse(fs.readFileSync(path.join(project, "package.json"), "utf8")).scripts;

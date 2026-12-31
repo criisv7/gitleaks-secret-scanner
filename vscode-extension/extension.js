@@ -123,28 +123,48 @@ const withReport = async (fn) => {
   }
 };
 
+// Repositories a changes scan covers: the active file's, else each workspace folder's (or those below it, for a parent folder).
+const changeRoots = (anchor) => {
+  if (anchor && isFile(anchor)) return [L.scanCwd(anchor.fsPath, folderFor(anchor))];
+  const folders = (vscode.workspace.workspaceFolders || []).map((f) => f.uri.fsPath);
+  const roots = [...new Set(folders.flatMap((f) => (L.gitRoot(f) ? [f] : L.reposBelow(f))))];
+  return roots.length ? roots : folders.slice(0, 1);
+};
+
+// Removes the diagnostics of files under any of dirs: a changes scan replaces only its own repository's.
+const clearUnder = (dirs) => {
+  const stale = [];
+  diagnostics.forEach((uri) => uri.scheme === "file" && dirs.some((d) => d && L.isUnder(uri.fsPath, d)) && stale.push(uri));
+  for (const u of stale) diagnostics.delete(u);
+};
+
+const scanOne = async (uris, cwd, cli, changes) => {
+  const files = changes ? null : uris.map((u) => u.fsPath);
+  const { root, findings } = await withReport((report) => run(cli, L.scanArgs({ files, extra: cfg().get("args", []), report }), cwd));
+  const folders = (vscode.workspace.workspaceFolders || []).map((f) => f.uri.fsPath);
+  const grouped = L.byFile(root, findings, { requested: changes ? [] : uris.map((u) => u.fsPath), folders });
+  if (changes) clearUnder([root, cwd]);
+  else for (const u of uris) diagnostics.delete(u);
+  for (const [file, list] of grouped) diagnostics.set(vscode.Uri.file(file), toDiagnostics(root, file, list, linesOf(file), L.hasBom(file)));
+  return findings.length;
+};
+
 const scan = async (uris, { changes = false } = {}) => {
   const anchor = uris && uris[0];
   // A file, and the changes around the active file, are scanned from its own repository, so that repo's config, .gitleaksignore and fingerprints apply.
-  let cwd;
-  if (anchor && !changes) cwd = L.scanCwd(anchor.fsPath, vscode.workspace.getWorkspaceFolder(anchor) && folderFor(anchor));
-  else if (anchor && isFile(anchor)) cwd = L.scanCwd(anchor.fsPath, folderFor(anchor));
-  else cwd = folderFor(anchor) || (anchor && path.dirname(anchor.fsPath));
-  if (!cwd) return;
-  const cli = cliFor(anchor);
-  if (!cli) return notFound();
-  const files = changes ? null : uris.map((u) => u.fsPath);
-  try {
-    const { root, findings } = await withReport((report) => run(cli, L.scanArgs({ files, extra: cfg().get("args", []), report }), cwd));
-    const folders = (vscode.workspace.workspaceFolders || []).map((f) => f.uri.fsPath);
-    const grouped = L.byFile(root, findings, { requested: changes ? [] : uris.map((u) => u.fsPath), folders });
-    if (changes) diagnostics.clear();
-    else for (const u of uris) diagnostics.delete(u);
-    for (const [file, list] of grouped) diagnostics.set(vscode.Uri.file(file), toDiagnostics(root, file, list, linesOf(file), L.hasBom(file)));
-    return findings.length;
-  } catch (e) {
-    return failed(e);
+  const cwds = changes ? changeRoots(anchor) : [L.scanCwd(anchor.fsPath, vscode.workspace.getWorkspaceFolder(anchor) && folderFor(anchor))];
+  if (!cwds.length) return;
+  let total = 0;
+  for (const cwd of cwds) {
+    const cli = cliFor(changes && !(anchor && isFile(anchor)) ? vscode.Uri.file(cwd) : anchor);
+    if (!cli) return notFound();
+    try {
+      total += await scanOne(uris, cwd, cli, changes);
+    } catch (e) {
+      return failed(e);
+    }
   }
+  return total;
 };
 
 // Untitled and other non-file documents: scan the editor's text through a temp file.

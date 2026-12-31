@@ -27,7 +27,7 @@ const corpToken = () => `corp_tok_${"q7w8e9r0t1y2u3i4o5p6a7s8"}`;
 const CORP_RULES = '[extend]\nuseDefault = true\n[[rules]]\nid = "corp-token"\nregex = \'\'\'corp_tok_[a-z0-9]{24}\'\'\'\n';
 // Records its cwd and args, and sets core.hooksPath as real husky does.
 const HUSKY_BIN = (argsFile) =>
-  `require("fs").writeFileSync(${JSON.stringify(argsFile)}, [process.cwd(), ...process.argv.slice(2)].join("|"));\nrequire("child_process").execFileSync("git", ["config", "core.hooksPath", (process.argv[2] || ".husky") + "/_"]);\n`;
+  `require("fs").writeFileSync(${JSON.stringify(argsFile)}, [process.cwd(), ...process.argv.slice(2)].join("|"));\nrequire("fs").mkdirSync((process.argv[2] || ".husky") + "/_", { recursive: true });\nrequire("fs").writeFileSync((process.argv[2] || ".husky") + "/_/h", "");\nrequire("child_process").execFileSync("git", ["config", "core.hooksPath", (process.argv[2] || ".husky") + "/_"]);\n`;
 
 // A repo with an empty base commit; returns { repo, base }.
 const baseRepo = () => {

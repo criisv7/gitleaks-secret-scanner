@@ -25,17 +25,19 @@ const secretDigest = (f) => rawDigests.get(f) || (f.Secret ? sha256(f.Secret) : 
 // Free-text fields that can quote the secret: the matched text, the commit message, the source line.
 const TEXT_FIELDS = ["Match", "Message", "Line"];
 
-// Reports never carry raw secrets unless includeSecrets is set.
-const prepare = (findings, { includeSecrets = false, redactPercent = 100 } = {}) =>
-  includeSecrets
-    ? findings
-    : findings.map((f) => {
-        const red = redactSecret(f.Secret, redactPercent);
-        const out = { ...f, Secret: red };
-        for (const k of TEXT_FIELDS) if (typeof f[k] === "string" && f[k] && f.Secret) out[k] = f[k].split(f.Secret).join(red);
-        if (f.Secret) rawDigests.set(out, sha256(f.Secret));
-        return out;
-      });
+// Reports never carry raw secrets unless includeSecrets is set. Every finding's secret is redacted in every finding's text
+// (one commit Message can quote another finding's secret), longest first in one pass.
+const prepare = (findings, { includeSecrets = false, redactPercent = 100 } = {}) => {
+  if (includeSecrets) return findings;
+  const secrets = [...new Set(findings.map((f) => f.Secret).filter((s) => typeof s === "string" && s))].sort((a, b) => b.length - a.length);
+  const re = secrets.length ? new RegExp(secrets.map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "g") : null;
+  return findings.map((f) => {
+    const out = { ...f, Secret: redactSecret(f.Secret, redactPercent) };
+    if (re) for (const k of TEXT_FIELDS) if (typeof f[k] === "string" && f[k]) out[k] = f[k].replace(re, (s) => redactSecret(s, redactPercent));
+    if (f.Secret) rawDigests.set(out, sha256(f.Secret));
+    return out;
+  });
+};
 
 // Identifies one secret: two secrets of one rule on one line share a Fingerprint (file:rule:line).
 const findingId = (f) => sha256(`${f.Fingerprint}:${f.StartColumn || 0}:${secretDigest(f)}`);

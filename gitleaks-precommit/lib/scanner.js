@@ -40,6 +40,21 @@ const lineReader = (root) => {
 // Relative paths are relative to cwd (config files already resolve theirs against their own folder).
 const userPath = (p, root, cwd) => (!p || path.isAbsolute(p) ? p : path.resolve(cwd || process.cwd(), p));
 
+const present = (p) => {
+  try {
+    return Boolean(fs.lstatSync(p));
+  } catch {
+    return false;
+  }
+};
+const isFile = (p) => {
+  try {
+    return fs.statSync(p).isFile();
+  } catch {
+    return false;
+  }
+};
+
 const findConfig = (root, explicit, cwd) => {
   if (explicit) {
     const p = userPath(explicit, root, cwd);
@@ -48,7 +63,11 @@ const findConfig = (root, explicit, cwd) => {
   }
   // Let gitleaks apply its own env-based config when the user set one.
   if (process.env.GITLEAKS_CONFIG || process.env.GITLEAKS_CONFIG_TOML) return null;
-  const hit = CONFIG_CANDIDATES.map((c) => path.join(root, c)).find((p) => fs.existsSync(p));
+  // lstat: a dangling symlink or a folder is present, and fails closed instead of falling back to the default rules.
+  const hit = CONFIG_CANDIDATES.map((c) => path.join(root, c)).find(present);
+  if (hit && !isFile(hit)) {
+    throw new UserError(`${toPosix(path.relative(root, hit))} is not a readable file (a dangling symlink or a folder), so scans would silently skip its rules.`, "Fix or remove it (check out the folder a symlinked config points to), then scan again.");
+  }
   return hit || null;
 };
 
@@ -492,7 +511,8 @@ const scan = async (opts = {}) => {
     opts,
     log,
     // git-mode source is the git dir: gitleaks always loads <source>/.gitleaksignore, which the wrapper applies itself.
-    gitTarget: (logOpts) => ({ type: "git", path: gitDir, logOpts }),
+    // --text: git prints "Binary files differ" instead of the content for a NUL byte or a user's -diff/binary attribute.
+    gitTarget: (logOpts) => ({ type: "git", path: gitDir, logOpts: `--text --no-textconv --no-ext-diff ${logOpts}` }),
     cache: useCache ? ScanCache.open(path.join(gitDir, "gitleaks-secret-scanner-cache.json")) : null,
     cacheSalt: useCache ? sha256([pkg.version, engine.version || engine.binaryPath, configSalt(configPath, root), passThrough.join("\0")].join("\0")) : null,
     lineOf: lineReader(root),

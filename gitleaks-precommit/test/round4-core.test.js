@@ -290,7 +290,7 @@ describe("the engine's git log ignores the user's git config", () => {
     assert.equal(env.GIT_CONFIG_KEY_1, "color.ui");
     assert.equal(env.GIT_CONFIG_VALUE_1, "never");
     assert.ok(Number(env.GIT_CONFIG_COUNT) > 2);
-    assert.match(env.GIT_CONFIG_PARAMETERS, /^'color\.ui'='always' .*'color\.ui'='never'/);
+    assert.match(env.GIT_CONFIG_PARAMETERS, /^'color\.ui'='always' .*'color\.ui=never'/);
   });
 });
 

@@ -49,6 +49,7 @@ const vscode = {
       set: (uri, list) => state.diags.set(uri.fsPath, list),
       delete: (uri) => state.diags.delete(uri.fsPath),
       clear: () => state.diags.clear(),
+      forEach: (fn) => [...state.diags.keys()].forEach((p) => fn(Uri.file(p))),
       dispose() {},
     }),
     registerCodeActionsProvider: disposable,

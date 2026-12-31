@@ -7,6 +7,7 @@ const { execFileSync } = require("child_process");
 const G = require("./git");
 const { HOOK_MARKER } = require("./constants");
 const { toPosix, UserError, realish, isWithin } = require("./util");
+const { inGitDir } = require("./config");
 const pkg = require("../package.json");
 
 const HELP_URL = "https://github.com/criisv7/gitleaks-secret-scanner#gui-git-clients";
@@ -32,10 +33,15 @@ const defaultCommand = (hook, projectDir) => `${scannerCommand(projectDir)}${hoo
 // Fails closed with a clear message when a GUI git client runs hooks without node on PATH.
 const npxGuard = `command -v npx >/dev/null 2>&1 || { echo "gitleaks-secret-scanner: npx not found on PATH, cannot scan for secrets. See ${HELP_URL}" >&2; exit 1; }`;
 
+// Leading VAR=value assignments, and npx with its options (-p/--package take a value).
+const ENV_PREFIX = String.raw`(?:[A-Za-z_]\w*=(?:"[^"]*"|'[^']*'|[^\s"'])*\s+)*`;
+const NPX_PREFIX = String.raw`npx\s+(?:(?:-p|--package)(?:=\S+|\s+\S+)\s+|-[\w=-]+\s+)*`;
+const NPX_COMMAND_RE = new RegExp(String.raw`^\s*${ENV_PREFIX}npx\s`);
+
 // A subshell, so the cd never changes the folder of commands after the block (it can sit in the middle of a hook).
 const hookBlock = (command, cdPath) => {
   const lines = [HOOK_MARKER];
-  if (/^\s*npx\s/.test(command)) lines.push(npxGuard);
+  if (NPX_COMMAND_RE.test(command)) lines.push(npxGuard);
   lines.push(cdPath ? `(cd "${cdPath}" && ${command})` : command);
   return lines.join("\n") + "\n";
 };
@@ -50,20 +56,74 @@ const assertQuotable = (p) => {
 // The block's lines with the indentation of the line they replace (inside if/then/fi, a function, ...).
 const indented = (block, like) => block.replace(/\n$/, "").split("\n").map((b) => /^\s*/.exec(like)[0] + b);
 
-// Replaces the scanner's own block (marker, npx guard, command line) in place; null if the hook has no marker.
+// The scanner command, with or without env assignments, npx and npx options (`npx --no-install gitleaks-secret-scanner`).
+const SCANNER_LINE = String.raw`^\s*${ENV_PREFIX}(${NPX_PREFIX})?gitleaks-secret-scanner(?=$|[\s@|&;<>()])`;
+
+// Where a command's own words end: the first unquoted |, &, ;, an unbalanced ), a # starting a word or a trailing \
+// (redirections such as 2>&1, quotes, $(...) and backticks belong to the words).
+const wordsEnd = (s) => {
+  let depth = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (c === "\\") {
+      if (i === s.length - 1) return i;
+      i++;
+    } else if (c === "'" || c === "`") {
+      const j = s.indexOf(c, i + 1);
+      if (j < 0) return s.length;
+      i = j;
+    } else if (c === '"') {
+      for (i++; i < s.length && s[i] !== '"'; i += s[i] === "\\" ? 2 : 1);
+    } else if (c === "(") depth++;
+    else if (c === ")") {
+      if (depth === 0) return i;
+      depth--;
+    } else if (depth > 0) continue;
+    else if (c === ";" || c === "|" || (c === "#" && (i === 0 || /\s/.test(s[i - 1])))) return i;
+    else if (c === "&" && !/[<>]/.test(s[i - 1] || "") && s[i + 1] !== ">") return i;
+  }
+  return s.length;
+};
+
+// The text after a command's own words, with its leading whitespace (` && npx lint-staged`, ` || exit 1`).
+const tailOf = (s) => {
+  let a = wordsEnd(s);
+  while (a > 0 && /\s/.test(s[a - 1])) a--;
+  return s.slice(a);
+};
+
+// lines[i] with the backslash-continued lines after it joined on (sh drops each backslash-newline), and how many it used.
+const logicalLine = (lines, i) => {
+  let text = lines[i];
+  let n = 1;
+  while (/(^|[^\\])(\\\\)*\\$/.test(text) && i + n < lines.length) text = text.slice(0, -1) + lines[i + n++];
+  return [text, n];
+};
+
+// Hook text with LF line ends, and a writer that restores CRLF if the file used it (Windows checkouts).
+const lf = (text) => ({ text: text.replace(/\r\n/g, "\n"), back: text.includes("\r\n") ? (t) => t.replace(/\r?\n/g, "\r\n") : (t) => t });
+
+// Replaces the scanner's own block (marker, npx guard, command line) in place, keeping any shell tail after the scanner
+// command (`&& npx lint-staged`, `|| exit 1`); null if the hook has no marker.
 const replaceOwnBlock = (content, block) => {
-  const lines = content.split("\n");
+  const { text, back } = lf(content);
+  const lines = text.split("\n");
   const i = lines.findIndex((l) => l.trim() === HOOK_MARKER);
   if (i < 0) return null;
   let n = 1;
   if (lines[i + n] && lines[i + n].trimStart().startsWith("command -v npx")) n++;
-  if (i + n < lines.length) n++;
-  lines.splice(i, n, ...indented(block, lines[i]));
-  return lines.join("\n").replace(/\n*$/, "\n");
+  let tail = "";
+  if (i + n < lines.length) {
+    const [cmd, used] = logicalLine(lines, i + n);
+    n += used;
+    // Only a command this tool wrote (the scanner, or its cd subshell) is split; anything else is replaced whole.
+    if (/^\s*\(/.test(cmd) || new RegExp(SCANNER_LINE).test(cmd)) tail = tailOf(cmd);
+  }
+  const next = indented(block, lines[i]);
+  next[next.length - 1] += tail;
+  lines.splice(i, n, ...next);
+  return back(lines.join("\n").replace(/\n*$/, "\n"));
 };
-
-// The scanner command, with or without npx and npx options (`npx --no-install gitleaks-secret-scanner`).
-const SCANNER_LINE = String.raw`^\s*(npx\s+(-[\w=-]+\s+)*)?gitleaks-secret-scanner\b`;
 
 // The marker as a whole line (as replaceOwnBlock finds it): a comment that merely starts with it does not count.
 const hasMarker = (content) => content.split("\n").some((l) => l.trim() === HOOK_MARKER);
@@ -121,30 +181,44 @@ const runHusky = (projectDir, args, cwd) => {
 const LEGACY_LINE_RE = new RegExp(SCANNER_LINE);
 const LEGACY_COMMENT_RE = /^\s*#\s*Gitleaks secret scanning\s*$/i;
 
-// A 2.x line: package spec (npx, its options, an optional @version), the scanner's own arguments, then any shell tail
-// (|| exit 1, &&, ;, a pipe, a trailing backslash, a comment), which must stay outside the subshell.
-const LEGACY_PARTS_RE = /^\s*((?:npx\s+(?:-[\w=-]+\s+)*)?)gitleaks-secret-scanner(?:@\S*)?((?:[ \t]+[^\s|&;<>()\\#]+)*)(.*)$/;
+// A 2.x line: env assignments, the package spec (npx, its options, an optional @version), then the rest of the line.
+const LEGACY_PARTS_RE = new RegExp(String.raw`^(\s*)(${ENV_PREFIX})(${NPX_PREFIX})?gitleaks-secret-scanner(?:@[^\s|&;<>()]*)?(?=$|[\s|&;<>()])(.*)$`);
+
+// One 2.x scanner line (continuations joined) as this version's block: only the package spec is swapped, the scanner's
+// arguments keep their exact text, and a shell tail (|| exit 1, &&, ;, a pipe, a comment) stays outside the subshell.
+const upgradeLine = (line, command, cdPath, projectDir) => {
+  const m = LEGACY_PARTS_RE.exec(line);
+  if (!m) throw new UserError(`Cannot upgrade the hook line "${line.trim()}".`, "Change it to `npx gitleaks-secret-scanner` (other commands on their own lines), then re-run the setup.");
+  const [, , env, npx, rest] = m;
+  const tail = tailOf(rest);
+  const args = rest.slice(0, rest.length - tail.length);
+  const block = indented(hookBlock(`${env}${command || `${npx ? scannerCommand(projectDir) : pkg.name}${args}`}`, cdPath), line);
+  block[block.length - 1] += tail;
+  return block;
+};
 
 // Rewrites a 2.x hook's scanner line in place (same position and indentation) as this version's block, keeping its
 // arguments, its shell operators and every other line; an npx line gets the safe npx form.
 const upgradeLegacyHook = (file, command, cdPath, projectDir, within) => {
   if (!fs.existsSync(file)) return null;
-  const content = fs.readFileSync(file, "utf8");
-  if (hasMarker(content)) return null;
-  const lines = content.split("\n");
+  const { text, back } = lf(fs.readFileSync(file, "utf8"));
+  if (hasMarker(text)) return null;
+  const lines = text.split("\n");
   if (!lines.some((l) => LEGACY_LINE_RE.test(l))) return null;
   assertHookTarget(file, within);
   const out = [];
-  lines.forEach((l, i) => {
-    if (LEGACY_COMMENT_RE.test(l) && LEGACY_LINE_RE.test(lines[i + 1] || "")) return;
-    if (!LEGACY_LINE_RE.test(l)) return out.push(l);
-    const [, npx, args, tail] = LEGACY_PARTS_RE.exec(l);
-    const cmd = command || `${npx ? scannerCommand(projectDir) : pkg.name}${args}`;
-    const block = indented(hookBlock(cmd, cdPath), l);
-    block[block.length - 1] += tail.trim() ? ` ${tail.trim()}` : "";
-    out.push(...block);
-  });
-  fs.writeFileSync(file, out.join("\n"));
+  for (let i = 0; i < lines.length; i++) {
+    if (LEGACY_COMMENT_RE.test(lines[i]) && LEGACY_LINE_RE.test(lines[i + 1] || "")) continue;
+    if (!LEGACY_LINE_RE.test(lines[i])) {
+      out.push(lines[i]);
+      continue;
+    }
+    // Continued arguments are joined on, so in a monorepo they stay inside the cd subshell.
+    const [line, used] = logicalLine(lines, i);
+    i += used - 1;
+    out.push(...upgradeLine(line, command, cdPath, projectDir));
+  }
+  fs.writeFileSync(file, back(out.join("\n")));
   makeExecutable(file);
   return "replaced";
 };
@@ -168,6 +242,9 @@ const assertHookTarget = (file, within) => {
   } catch {}
   if ((link && !real) || !isWithin(within, real || file)) {
     throw new UserError(`Refusing to write ${file}: it is a symlink (or in a symlinked folder) that points outside the repository.`, "Replace it with a regular file, then re-run the setup.");
+  }
+  if (inGitDir(within, real || file)) {
+    throw new UserError(`Refusing to write ${file}: it is a symlink (or in a symlinked folder) that points into the git directory.`, "Replace it with a regular file, then re-run the setup.");
   }
 };
 
@@ -197,11 +274,30 @@ const writeHookFile = (file, block, { shebang, replace = false, within = null })
 // husky's generated folder: .../_ holding its `h` runner (9.x) or husky.sh (8.x), or any path naming .husky.
 const isHuskyDir = (cfg, dir) => /\.husky/.test(cfg) || (path.basename(dir) === "_" && ["h", "husky.sh"].some((f) => fs.existsSync(path.join(dir, f))));
 
-// Hooks git runs today that husky's core.hooksPath would silently stop (sample files and the scanner's own skipped).
-const hooksHuskyWouldHide = (root) => {
+// A hook that only runs the scanner (shebang, comments, the npx guard, scanner commands with at most `|| exit 1`).
+const onlyScanner = (content) =>
+  content.split(/\r?\n/).every((l) => {
+    const t = l.trim();
+    if (!t || t.startsWith("#") || t.startsWith("command -v npx")) return true;
+    return new RegExp(SCANNER_LINE).test(t.replace(/^\(cd "[^"]*" && /, "")) && /^\s*(\|\|\s*exit(\s+\d+)?\s*)?$/.test(tailOf(t));
+  });
+
+// Hooks git runs today that husky's core.hooksPath would silently stop: everything in the active hooks folder (another
+// husky folder's own hooks included) except samples, backups, and a scanner-only hook that husky will run as well.
+const hooksHuskyWouldHide = (root, huskyDir, hook, projectHusky) => {
   const cfg = (G.tryGit(["config", "--get", "core.hooksPath"], { cwd: root }) || "").trim();
-  const dir = hooksDirOf(root);
-  if (isHuskyDir(cfg, dir)) return [];
+  let dir = hooksDirOf(root);
+  if (isHuskyDir(cfg, dir)) {
+    if (realish(path.resolve(root, dir)) === realish(path.resolve(root, huskyDir, "_"))) return [];
+    if (path.basename(dir) === "_") dir = path.dirname(dir);
+  }
+  const huskyRuns = (n) => {
+    try {
+      return n === hook || alreadyConfigured(fs.readFileSync(path.join(projectHusky, n), "utf8"));
+    } catch {
+      return false;
+    }
+  };
   let names = [];
   try {
     names = fs.readdirSync(dir);
@@ -209,15 +305,16 @@ const hooksHuskyWouldHide = (root) => {
     return [];
   }
   return names
-    .filter((n) => !n.endsWith(".sample") && !/\.backup(\.\d+)?$/.test(n))
-    .map((n) => path.join(dir, n))
-    .filter((f) => {
+    .filter((n) => !n.startsWith(".") && !n.endsWith(".sample") && !/\.backup(\.\d+)?$/.test(n))
+    .filter((n) => {
+      const f = path.join(dir, n);
       try {
-        return fs.statSync(f).isFile() && !alreadyConfigured(fs.readFileSync(f, "utf8"));
+        return fs.statSync(f).isFile() && !(huskyRuns(n) && onlyScanner(fs.readFileSync(f, "utf8")));
       } catch {
         return false;
       }
-    });
+    })
+    .map((n) => path.join(dir, n));
 };
 
 /**
@@ -230,8 +327,15 @@ const setupHusky = ({ hook = "pre-commit", command, cwd = process.cwd(), log = c
   const pkgPath = path.join(projectDir, "package.json");
   if (!fs.existsSync(pkgPath)) throw new UserError("No package.json in the current directory.", "Run --setup-husky from your npm project folder, or use --setup-git-hook.");
 
+  // Real paths on both sides: Windows can name one folder by its 8.3 short name and its long name.
+  const relProject = assertQuotable(toPosix(path.relative(realish(root), realish(projectDir))));
+  const huskyDir = relProject ? `${relProject}/.husky` : ".husky";
+  const relRoot = relProject ? toPosix(path.relative(realish(projectDir), realish(root))) : "";
+  // Before husky runs: it writes into .husky/_, so a .husky symlinked out of the repository (or into .git) is refused first.
+  for (const p of [".husky", ".husky/_", `.husky/${hook}`]) assertHookTarget(path.join(projectDir, p), root);
+
   // husky replaces core.hooksPath: hooks that run today would stop without a word, so refuse as --setup-git-hook does.
-  const hidden = hooksHuskyWouldHide(root);
+  const hidden = hooksHuskyWouldHide(root, huskyDir, hook, path.join(projectDir, ".husky"));
   if (hidden.length && !force) {
     throw new UserError(
       `husky sets core.hooksPath, so these existing hooks would stop running: ${hidden.join(", ")}`,
@@ -262,16 +366,13 @@ const setupHusky = ({ hook = "pre-commit", command, cwd = process.cwd(), log = c
     throw new UserError(`husky ${version} is installed; gitleaks-secret-scanner 3.x supports husky 9+.`, "Upgrade husky (npm install --save-dev husky@latest), or use --setup-git-hook.");
   }
 
-  // Real paths on both sides: Windows can name one folder by its 8.3 short name and its long name.
-  const relProject = assertQuotable(toPosix(path.relative(realish(root), realish(projectDir))));
-  const huskyDir = relProject ? `${relProject}/.husky` : ".husky";
-  const relRoot = relProject ? toPosix(path.relative(realish(projectDir), realish(root))) : "";
-
   // `husky [dir]` must run from the repository root; it sets core.hooksPath.
   const huskyOut = String(runHusky(projectDir, relProject ? [huskyDir] : [], root) || "").trim();
   // husky reports a skipped install (HUSKY=0, no .git, a git config error) on stdout and still exits 0.
   const hooksPath = (G.tryGit(["config", "--get", "core.hooksPath"], { cwd: root }) || "").trim();
-  if (!hooksPath || path.resolve(root, hooksPath) !== path.resolve(root, huskyDir, "_")) {
+  // A matching setting is not enough: .husky/_ is gitignored, so git clean or a new checkout can remove it.
+  const runner = ["h", "husky.sh"].some((f) => fs.existsSync(path.resolve(root, huskyDir, "_", f)));
+  if (!hooksPath || path.resolve(root, hooksPath) !== path.resolve(root, huskyDir, "_") || !runner) {
     throw new UserError(`husky did not install its hooks (core.hooksPath is ${hooksPath ? `"${hooksPath}"` : "unset"}), so git would never run them${huskyOut ? `: ${huskyOut}` : "."}`, "Unset HUSKY (HUSKY=0 skips the install) and re-run --setup-husky.");
   }
 
@@ -279,10 +380,14 @@ const setupHusky = ({ hook = "pre-commit", command, cwd = process.cwd(), log = c
   // Quoted: npm runs scripts with sh (POSIX) or cmd.exe (Windows), and both split unquoted paths on spaces.
   const prepare = relProject ? `cd "${relRoot}" && husky "${huskyDir}"` : "husky";
   pkg.scripts = pkg.scripts || {};
-  if (!pkg.scripts.prepare || !pkg.scripts.prepare.includes("husky")) {
-    pkg.scripts.prepare = pkg.scripts.prepare ? `${pkg.scripts.prepare} && ${prepare}` : prepare;
+  const old = pkg.scripts.prepare;
+  // In a sub-folder, a plain `husky` (or husky 8's `husky install <dir>`) installs nothing or the wrong folder for teammates.
+  const installsOurs = old && (relProject ? new RegExp(`husky\\s+(?!install\\b)["']?${huskyDir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}["']?(\\s|$)`).test(old) : old.includes("husky"));
+  if (!installsOurs) {
+    const huskyOnly = relProject && old && /^\s*(cd\s+("[^"]*"|\S+)\s*&&\s*)?husky(\s+install)?(\s+("[^"]*"|[^\s&|;]+))?\s*$/.test(old);
+    pkg.scripts.prepare = old && !huskyOnly ? `${old} && ${prepare}` : prepare;
     fs.writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + "\n");
-    log(`Added "prepare": "${pkg.scripts.prepare}" to package.json.`);
+    log(huskyOnly ? `Replaced "prepare": "${old}" with "${prepare}" in package.json (it did not install ${huskyDir}).` : `Added "prepare": "${pkg.scripts.prepare}" to package.json.`);
   }
 
   const hookFile = path.join(projectDir, ".husky", hook);
