@@ -12,12 +12,12 @@ const h = require("./helpers");
 
 const ROOT = path.join(__dirname, "..", "..");
 const TEMPLATE = path.join(ROOT, "templates", "gitleaks-secret-scanner.yml");
-const README = fs.readFileSync(path.join(ROOT, "README.md"), "utf8");
+const README = fs.readFileSync(path.join(ROOT, "README.md"), "utf8").replace(/\r\n/g, "\n");
 
 after(h.cleanup);
 
 test("GitLab component: mode offers only ci and history (staged/all scan nothing in a fresh checkout)", () => {
-  const yml = fs.readFileSync(TEMPLATE, "utf8");
+  const yml = fs.readFileSync(TEMPLATE, "utf8").replace(/\r\n/g, "\n");
   const mode = yml.match(/^ {4}mode:\n((?: {6}.*\n)+)/m);
   assert.ok(mode, "mode input found");
   const options = mode[1].match(/options: \[(.*)\]/)[1].split(",").map((s) => s.trim());

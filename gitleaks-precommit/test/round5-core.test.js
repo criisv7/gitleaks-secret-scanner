@@ -346,7 +346,7 @@ describe("the engine's git environment", () => {
     const attrs = path.join(h.tmp("attrs"), "attributes");
     fs.writeFileSync(attrs, "data.min.js -diff\n");
     const cfg = path.join(path.dirname(attrs), "gitconfig");
-    fs.writeFileSync(cfg, `[core]\n\tattributesFile = ${attrs}\n`);
+    fs.writeFileSync(cfg, `[core]\n\tattributesFile = "${attrs.replace(/\\/g, "/")}"\n`);
     const env = { GIT_CONFIG_GLOBAL: cfg };
     const files = (r) => JSON.parse(r.stdout).findings.map((f) => f.File).sort();
     const stagedRun = h.cli(["--diff-mode", "staged", "--json", "--no-cache"], { cwd: repo, env });

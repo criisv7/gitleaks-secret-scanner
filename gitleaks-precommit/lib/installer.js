@@ -211,12 +211,12 @@ const installVersion = async (version, log = () => {}) => {
     try {
       if (fs.existsSync(target)) {
         const old = `${tmp}-old`;
-        fs.renameSync(target, old);
+        renameRetry(target, old);
         try {
           fs.rmSync(old, { recursive: true, force: true, maxRetries: 3 });
         } catch {} // still in use: swept later by cleanTempDirs
       }
-      fs.renameSync(stage, target);
+      renameRetry(stage, target);
     } catch (err) {
       // Another process installed it concurrently, or still runs the old binary: accept a verified install.
       const cached = await verifiedCachedBinary(version);
@@ -227,6 +227,19 @@ const installVersion = async (version, log = () => {}) => {
   } finally {
     offSignal();
     fs.rmSync(tmp, { recursive: true, force: true });
+  }
+};
+
+// Windows: antivirus or a just-exited gitleaks.exe can hold a folder for a moment (EPERM/EACCES/EBUSY on rename).
+const RENAME_RETRY = new Set(["EPERM", "EACCES", "EBUSY"]);
+const renameRetry = (from, to, tries = 10) => {
+  for (let i = 1; ; i++) {
+    try {
+      return fs.renameSync(from, to);
+    } catch (err) {
+      if (process.platform !== "win32" || !RENAME_RETRY.has(err.code) || i >= tries) throw err;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50 * i);
+    }
   }
 };
 
