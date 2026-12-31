@@ -249,6 +249,11 @@ describe("git hooks, for real", () => {
     const inRange = cli(["--diff-mode", "push", "--json"], { cwd: repo, env: { PRE_COMMIT_FROM_REF: from, PRE_COMMIT_TO_REF: to } });
     assert.equal(inRange.status, 1, inRange.out);
     assert.deepEqual(JSON.parse(inRange.stdout).findings.map((f) => f.File), ["leak.txt"]);
+    // Other unpushed branches are scanned too (pre-commit passes only the first pushed ref): push the leak first.
+    const bare = h.tmp("bare");
+    h.git(bare, ["init", "-q", "--bare"]);
+    h.git(repo, ["push", "-q", bare, `${to}:refs/heads/main`]);
+    h.git(repo, ["fetch", "-q", bare, "main:refs/remotes/origin/main"]);
     assert.equal(cli(["--diff-mode", "push"], { cwd: repo, env: { PRE_COMMIT_FROM_REF: to, PRE_COMMIT_TO_REF: "HEAD" } }).status, 0, "only the given range is scanned");
   });
 

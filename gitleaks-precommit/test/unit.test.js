@@ -409,7 +409,7 @@ describe("push refs and hooks", () => {
     const block = hooks.hookBlock(hooks.defaultCommand("pre-push"), "packages/web");
     assert.match(block, /^# gitleaks-secret-scanner\n/);
     assert.match(block, /command -v npx/);
-    assert.match(block, /\(cd "packages\/web" && npx --yes gitleaks-secret-scanner@\S+ --diff-mode push\)/);
+    assert.match(block, /\(cd "packages\/web" && GITLEAKS_PUSH_REMOTE="\$1" npx --yes gitleaks-secret-scanner@\S+ --diff-mode push\)/);
     assert.ok(!hooks.hookBlock("node scan.js").includes("command -v npx"));
     assert.ok(hooks.alreadyConfigured("npx gitleaks-secret-scanner\n"));
     assert.ok(!hooks.alreadyConfigured('echo "run npx gitleaks-secret-scanner later"\n'));

@@ -9,6 +9,7 @@ const fs = require("fs");
 const G = require("../git");
 const { sha256, safeWriteFile } = require("../util");
 const { renderHtml } = require("./html");
+const { suppressedSecrets } = require("../findings");
 
 // An out-of-range percentage (API callers are not validated) redacts everything.
 const redactSecret = (secret, percent) => {
@@ -29,7 +30,7 @@ const TEXT_FIELDS = ["Match", "Message", "Line"];
 // (one commit Message can quote another finding's secret), longest first in one pass.
 const prepare = (findings, { includeSecrets = false, redactPercent = 100 } = {}) => {
   if (includeSecrets) return findings;
-  const secrets = [...new Set(findings.map((f) => f.Secret).filter((s) => typeof s === "string" && s))].sort((a, b) => b.length - a.length);
+  const secrets = [...new Set([...findings.map((f) => f.Secret), ...(suppressedSecrets.get(findings) || [])].filter((s) => typeof s === "string" && s))].sort((a, b) => b.length - a.length);
   const re = secrets.length ? new RegExp(secrets.map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "g") : null;
   return findings.map((f) => {
     const out = { ...f, Secret: redactSecret(f.Secret, redactPercent) };

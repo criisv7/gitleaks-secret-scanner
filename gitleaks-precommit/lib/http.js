@@ -8,7 +8,7 @@ const { Transform } = require("stream");
 const { pipeline } = require("stream/promises");
 
 const pkg = require("../package.json");
-const { UserError } = require("./util");
+const { UserError, redactUrl } = require("./util");
 
 const MAX_REDIRECTS = 5;
 const DEFAULT_TIMEOUT_MS = 30000;
@@ -33,7 +33,7 @@ const envProxyFor = (url) => {
   try {
     proxy = new URL(withScheme);
   } catch {
-    throw new UserError(`${name} is not a valid proxy URL: ${raw}`, `Use http://host:port, e.g. ${name}=http://proxy.example.com:3128`);
+    throw new UserError(`${name} is not a valid proxy URL: ${raw.replace(/^([^/]*\/\/)?.*@/, "$1***@")}`, `Use http://host:port, e.g. ${name}=http://proxy.example.com:3128`);
   }
   if (proxy.protocol !== "http:") throw new UserError(`${name} uses unsupported protocol ${proxy.protocol}`, `Only http:// proxies are supported, e.g. ${name}=http://proxy.example.com:3128`);
   return proxy;
@@ -182,7 +182,7 @@ const followRedirects = async (rawUrl, { headers = {}, timeoutMs = defaultTimeou
     }
     return res;
   }
-  throw new Error(`Too many redirects for ${rawUrl}`);
+  throw new Error(`Too many redirects for ${redactUrl(rawUrl)}`);
 };
 
 const getText = async (url, opts) => {

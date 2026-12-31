@@ -56,6 +56,19 @@ const engineEnv = (env = process.env, base = process.cwd()) => {
   return out;
 };
 
+// Engine flags that would make a scan incomplete or put raw secrets in its log: --timeout stops reading silently,
+// --log-level fatal hides the git-failure check, debug/trace print secrets, --redact breaks baseline digests.
+const TIMEOUT_RE = /^--timeout(=|$)/;
+const managedArgs = (passThrough) => {
+  const out = [];
+  for (let i = 0; i < passThrough.length; i++) {
+    if (!TIMEOUT_RE.test(passThrough[i])) out.push(passThrough[i]);
+    else if (!passThrough[i].includes("=") && /^\d+$/.test(passThrough[i + 1] || "")) i++;
+  }
+  // Last value wins: the engine always logs at info level and never redacts (reports redact secrets themselves).
+  return [...out, "--log-level=info", "--redact=0"];
+};
+
 const supportsSubcommands = (version) => !version || compareVersions(version, SUBCOMMANDS_MIN_VERSION) >= 0;
 
 /**
@@ -91,7 +104,7 @@ const runEngine = ({ binaryPath, version, target, cwd, configPath, passThrough =
       // .gitleaksignore is applied by the wrapper (consistently for every mode); point the engine at an empty folder.
       `--gitleaks-ignore-path=${reportDir}`,
       ...(configPath ? [`--config=${configPath}`] : []),
-      ...passThrough,
+      ...managedArgs(passThrough),
     ];
     // Engine stdout is never shown: with -v it would print raw secrets. --verbose streams its logs (stderr).
     const child = spawn(binaryPath, args, { cwd, env: engineEnv(), stdio: ["ignore", "ignore", "pipe"] });
@@ -126,4 +139,4 @@ const runEngine = ({ binaryPath, version, target, cwd, configPath, passThrough =
     });
   });
 
-module.exports = { runEngine, targetArgs, supportsSubcommands, EngineError, engineEnv, ENGINE_GIT_CONFIG };
+module.exports = { runEngine, managedArgs, targetArgs, supportsSubcommands, EngineError, engineEnv, ENGINE_GIT_CONFIG };

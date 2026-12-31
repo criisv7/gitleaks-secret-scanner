@@ -61,12 +61,12 @@ describe("2.x hook upgrade", () => {
     return { repo, hookFile };
   };
 
-  test("from a monorepo sub-folder keeps '|| exit 1' outside the subshell, so a finding still blocks the commit", { skip: posixOnly }, () => {
+  test("from a monorepo sub-folder keeps '|| exit 1' after the command, so a finding still blocks the commit", { skip: posixOnly }, () => {
     const { repo, hookFile } = monorepo("#!/bin/sh\n# Gitleaks secret scanning\nnpx gitleaks-secret-scanner || exit 1\necho lint ok\n");
     const r = h.cli(["--setup-git-hook", "--force"], { cwd: path.join(repo, "sub") });
     assert.equal(r.status, 0, r.out);
     const text = fs.readFileSync(hookFile, "utf8");
-    assert.match(text, /\(cd "sub" && npx --no-install gitleaks-secret-scanner\) \|\| exit 1\n/, text);
+    assert.match(text, /^npx --prefix "sub" --no-install gitleaks-secret-scanner \|\| exit 1\n/m, text);
     h.write(repo, "a.txt", "x\n");
     h.git(repo, ["add", "a.txt"]);
     const commit = spawnSync("git", ["commit", "-q", "-m", "x"], { cwd: repo, env: h.gitEnv(), encoding: "utf8" });
@@ -79,7 +79,7 @@ describe("2.x hook upgrade", () => {
     assert.equal(h.cli(["--setup-git-hook", "--force"], { cwd: path.join(repo, "sub") }).status, 0);
     const text = fs.readFileSync(hookFile, "utf8");
     assert.equal(spawnSync("sh", ["-n", hookFile]).status, 0, text);
-    assert.match(text, /\(cd "sub" && npx --no-install gitleaks-secret-scanner --diff-mode staged\) &&\n {2}echo tests-pass/, text);
+    assert.match(text, /npx --prefix "sub" --no-install gitleaks-secret-scanner --diff-mode staged &&\n {2}echo tests-pass/, text);
   });
 
   test("a pinned 2.x version or npx options are replaced by this version's pinned command", () => {

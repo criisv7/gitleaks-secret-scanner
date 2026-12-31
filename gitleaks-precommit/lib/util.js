@@ -116,6 +116,15 @@ const safeWriteFile = (file, data, { within } = {}) => {
     fs.mkdirSync(path.dirname(abs), { recursive: true });
     if (within && (!isWithin(within, abs) || inGitPath(within, abs))) throw new UserError(`Refusing to write ${file}: a symlinked folder points outside ${within}.`);
     fs.writeFileSync(tmp, data, { flag: "wx" });
+    // Keep the mode of a file being replaced (a report locked to 0600 must not become world-readable).
+    const prev = (() => {
+      try {
+        return fs.statSync(abs);
+      } catch {
+        return null;
+      }
+    })();
+    if (prev && prev.isFile()) fs.chmodSync(tmp, prev.mode & 0o777);
     fs.renameSync(tmp, abs);
   } catch (err) {
     rmQuiet(tmp);
@@ -150,6 +159,9 @@ const inGitPath = (root, abs) =>
     .relative(realish(path.resolve(root)), realish(path.resolve(abs)))
     .split(path.sep)
     .some((s) => s.toLowerCase() === ".git");
+
+// A URL with its user:password@ part masked, for messages (Node sends URL credentials as Basic auth, so mirrors may hold them).
+const redactUrl = (u) => String(u).replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/?#]*@/i, "$1***@");
 
 const toPosix = (p) => p.split(path.sep).join("/");
 
@@ -186,6 +198,7 @@ module.exports = {
   inGitPath,
   realish,
   toPosix,
+  redactUrl,
   useColor,
   paint,
   UserError,

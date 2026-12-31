@@ -224,13 +224,19 @@ const scanFiles = async (ctx) => {
 // Upper- then lower-casing also folds what toLowerCase alone does not (ſ/s, ς/σ, ß/ss); the writers catch the rest.
 const caseKey = (p) => p.normalize("NFKC").toUpperCase().toLowerCase().normalize("NFKC");
 
+// gitleaks' dir walk skips every .git folder: such a path component gets another name, as does a top-level .gitleaksignore.
+const scanPath = (rel) => {
+  const p = rel.split("/").map((c) => (caseKey(c) === ".git" ? `${c}.gss-scanned` : c)).join("/");
+  return caseKey(p) === ".gitleaksignore" ? `${p}.gss-scanned` : p;
+};
+
 // Scans entries ({ rel, display, outside? }) in temp dirs where no two paths collide, mapping findings back to display paths.
 // gitleaks loads <scan root>/.gitleaksignore itself, so a scanned file of that name is written under another name.
 // write(batch, dir, clash) writes each entry at its `path` exclusively, calls clash(entry) for one whose target already
 // exists (the filesystem folded two names into one; it is scanned in a later folder), and returns false when there is nothing to scan.
 const scanLayouts = async (ctx, entries, write) => {
   const findings = [];
-  let pending = entries.map((e) => ({ ...e, path: caseKey(e.rel) === ".gitleaksignore" ? `${e.rel}.gss-scanned` : e.rel }));
+  let pending = entries.map((e) => ({ ...e, path: scanPath(e.rel) }));
   while (pending.length) {
     const deferred = [];
     for (const batch of layoutBatches(pending)) await scanBatch(ctx, batch, write, deferred, findings);
@@ -361,7 +367,20 @@ const scanCi = async (ctx) => {
     ctx.log("Base and head are the same commit: nothing to scan.");
     return { findings: [], range: { provider: ci.provider, base, head } };
   }
-  const from = G.mergeBase(base, head, ctx.root) || base;
+  let from = G.mergeBase(base, head, ctx.root);
+  // A shallow clone cuts history before the merge base (and a fetched old tip is a shallow root): fetch the rest.
+  if (!from && G.isShallow(ctx.root)) {
+    ctx.log("Shallow clone: fetching full history to find the merge base...");
+    if (G.unshallow(ctx.root)) from = G.mergeBase(base, head, ctx.root);
+    if (!from && G.isShallow(ctx.root)) {
+      throw new UserError(`--diff-mode ci could not find the merge base of ${base.slice(0, 8)} and ${head.slice(0, 8)} in this shallow clone.`, "Fetch full history (actions/checkout with fetch-depth: 0, or GIT_DEPTH: 0 in GitLab), then scan again.");
+    }
+  }
+  // Unrelated histories: diffing the two tips would skip files the same in both, so every file in head is scanned.
+  if (!from) {
+    ctx.log(`${base.slice(0, 8)} and ${head.slice(0, 8)} share no history: scanning every file in head.`);
+    from = G.emptyTree(ctx.root);
+  }
   const files = G.changedFiles(from, head, ctx.root);
   const range = { provider: ci.provider, kind: ci.kind, base: from, head, files: files.length };
   ctx.log(`Scanning the final state of ${files.length} changed file(s) between ${from.slice(0, 8)} and ${head.slice(0, 8)} (${ci.provider})...`);
@@ -393,6 +412,10 @@ const scanHistory = async (ctx) => {
   if (depth && !G.hasCommit("HEAD", ctx.root)) {
     ctx.log("HEAD has no commits yet: nothing to scan.");
     return { findings: [] };
+  }
+  // A shallow clone holds only the newest commits: a "full history" scan of it would pass while older ones were never read.
+  if (!depth && G.isShallow(ctx.root)) {
+    throw new UserError("--diff-mode history needs the full history, but this is a shallow clone.", "Fetch it (actions/checkout with fetch-depth: 0, GIT_DEPTH: 0 in GitLab, or git fetch --unshallow), or pass --depth <n> to scan only the newest commits.");
   }
   ctx.log(depth ? `Scanning the last ${depth} commit(s)...` : `Scanning full history (${G.commitCount("--all", ctx.root)} commits)...`);
   // Without log options gitleaks runs `--full-history --all`; keep that when adding the merge diff option.
@@ -444,27 +467,34 @@ const parsePushRefs = (text) =>
     .filter((p) => p.length === 4)
     .map(([localRef, localSha, remoteRef, remoteSha]) => ({ localRef, localSha, remoteRef, remoteSha }));
 
-const ALL_UNPUSHED = "HEAD --branches --tags --not --remotes";
+// Excludes commits the target remote already has (its tracking refs). The remote comes from the hook ($1, through
+// GITLEAKS_PUSH_REMOTE) or the pre-commit framework; unknown (a URL, a manual run): every remote, as before.
+const notRemotes = (root, env) => {
+  const remote = env.GITLEAKS_PUSH_REMOTE || env.PRE_COMMIT_REMOTE_NAME;
+  return remote && /^[\w.-]+$/.test(remote) && G.tryGit(["config", "--get", `remote.${remote}.url`], { cwd: root }) ? `--not --remotes=${remote}` : "--not --remotes";
+};
 
 const pushRanges = (refs, root, env = process.env) => {
-  // The pre-commit framework passes the push range in env vars instead of stdin.
+  const not = notRemotes(root, env);
+  // The pre-commit framework passes only the first pushed ref in env vars: other branches and tags in the push are
+  // covered by every unpushed branch and tag.
   if (refs.length === 0 && env.PRE_COMMIT_FROM_REF && env.PRE_COMMIT_TO_REF) {
     const from = env.PRE_COMMIT_FROM_REF;
-    return [!ZERO_SHA.test(from) && G.hasCommit(from, root) ? `${from}..${env.PRE_COMMIT_TO_REF}` : `${env.PRE_COMMIT_TO_REF} --not --remotes`];
+    return [!ZERO_SHA.test(from) && G.hasCommit(from, root) ? `${from}..${env.PRE_COMMIT_TO_REF}` : `${env.PRE_COMMIT_TO_REF} ${not}`, `--branches --tags ${not}`];
   }
   // A push that includes the root commit: pre-commit sets only the pushed local ref (which may not be HEAD).
   const local = env.PRE_COMMIT_LOCAL_BRANCH;
-  if (refs.length === 0 && local && !/\s/.test(local) && G.hasCommit(local, root)) return [`${local} --not --remotes`];
+  if (refs.length === 0 && local && !/\s/.test(local) && G.hasCommit(local, root)) return [`${local} ${not}`, `--branches --tags ${not}`];
   // No ref lines (an earlier command in the hook, e.g. `git lfs pre-push`, read them): every unpushed branch and tag.
-  if (refs.length === 0) return [ALL_UNPUSHED];
+  if (refs.length === 0) return [`HEAD --branches --tags ${not}`];
   return refs
     .filter((r) => !ZERO_SHA.test(r.localSha))
-    .map((r) => (!ZERO_SHA.test(r.remoteSha) && G.hasCommit(r.remoteSha, root) ? `${r.remoteSha}..${r.localSha}` : `${r.localSha} --not --remotes`));
+    .map((r) => (!ZERO_SHA.test(r.remoteSha) && G.hasCommit(r.remoteSha, root) ? `${r.remoteSha}..${r.localSha}` : `${r.localSha} ${not}`));
 };
 
 const scanPush = async (ctx) => {
   const ranges = pushRanges(parsePushRefs(ctx.opts.pushRefs), ctx.root);
-  if (ranges[0] === ALL_UNPUSHED) ctx.log("No ref lines on stdin (run the scanner before any command that reads them): scanning every unpushed branch and tag.");
+  if (/^HEAD --branches/.test(ranges[0])) ctx.log("No ref lines on stdin (run the scanner before any command that reads them): scanning every unpushed branch and tag.");
   const findings = [];
   for (const logOpts of ranges) {
     const count = G.commitCount(logOpts.split(" "), ctx.root);
@@ -543,6 +573,8 @@ const scan = async (opts = {}) => {
   const ignorable = (f) => !ctx.outside.has(f);
   const ignored = all.filter((f) => ignorable(f) && F.isIgnored(f, ignoreEntries)).length;
   const findings = all.filter((f) => !ignorable(f) || (!F.isIgnored(f, ignoreEntries) && !(baseline.length && F.inBaseline(f, baseline))));
+  // A kept finding's commit Message can quote a suppressed secret.
+  F.suppressedSecrets.set(findings, result.findings.map((f) => f.Secret).filter((x) => typeof x === "string" && x));
 
   return {
     mode,

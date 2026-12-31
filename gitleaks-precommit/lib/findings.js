@@ -92,12 +92,15 @@ const loadBaseline = (baselinePath) => {
     rule: b.RuleID,
     hash: b.Digest || secretHash(b),
     line: b.StartLine,
+    // A redacted native report has no digest: such an entry matches only its own commit (from Commit or its fingerprint).
+    commit: b.Commit || (COMMIT_RE.test(String(b.Fingerprint || "").split(":")[0]) ? String(b.Fingerprint).split(":")[0] : null),
   }));
 };
 
+// A digest entry matches only that secret; an entry without one matches its line, and only in its commit when it names one.
 const inBaseline = (f, baseline) => {
   const hash = secretHash(f);
-  return baseline.some((b) => b.file === f.File && b.rule === f.RuleID && (b.hash && hash ? b.hash === hash : b.line === f.StartLine));
+  return baseline.some((b) => b.file === f.File && b.rule === f.RuleID && (b.hash ? b.hash === hash : b.line === f.StartLine && (!b.commit || b.commit === f.Commit)));
 };
 
 const toBaselineEntry = (f) => ({
@@ -110,6 +113,8 @@ const toBaselineEntry = (f) => ({
 });
 
 const writeBaseline = (findings, baselinePath, meta) => {
+  const blind = findings.find((f) => !secretHash(f));
+  if (blind) throw new UserError(`Cannot write a baseline: the secret of ${blind.File}:${blind.StartLine} (${blind.RuleID}) is redacted, so it has no digest.`, "Remove --redact from the gitleaks flags (additionalArgs) and create the baseline again.");
   const doc = {
     tool: "gitleaks-secret-scanner",
     note: "Known findings to ignore. Secrets are stored only as SHA-256 hashes.",
@@ -119,6 +124,9 @@ const writeBaseline = (findings, baselinePath, meta) => {
   };
   safeWriteFile(baselinePath, JSON.stringify(doc, null, 2) + "\n");
 };
+
+// Raw secrets of findings a scan suppressed (.gitleaksignore, baseline), keyed by its findings array: reports still redact them.
+const suppressedSecrets = new WeakMap();
 
 const dedupe = (findings) => {
   const seen = new Set();
@@ -141,4 +149,5 @@ module.exports = {
   dedupe,
   fingerprintOf,
   secretHash,
+  suppressedSecrets,
 };

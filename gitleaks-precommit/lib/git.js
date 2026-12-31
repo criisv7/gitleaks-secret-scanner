@@ -72,7 +72,8 @@ const workingTree = (cwd, scratchDir) => {
   if (fs.existsSync(realIndex)) fs.copyFileSync(realIndex, scratchIndex);
   const env = { GIT_INDEX_FILE: scratchIndex };
   // A throwaway index: core.safecrlf (on with autocrlf on many Windows setups) would only abort the scan.
-  git(["-c", "core.safecrlf=false", "add", "-A", "--", "."], { cwd, env });
+  // --sparse (git 2.34+): in a sparse checkout, add refuses (and fails) on files outside the cone.
+  git(["-c", "core.safecrlf=false", "add", "-A", ...(gitAtLeast(2, 34, cwd) ? ["--sparse"] : []), "--", "."], { cwd, env });
   return git(["write-tree"], { cwd, env }).trim();
 };
 
@@ -104,7 +105,12 @@ const mergeBase = (a, b, cwd) => {
   return out ? out.trim() : null;
 };
 
-const fetchCommit = (sha, cwd) => tryGit(["fetch", "--no-tags", "--quiet", "--depth=1", "origin", sha], { cwd }) !== null;
+const isShallow = (cwd) => (tryGit(["rev-parse", "--is-shallow-repository"], { cwd }) || "").trim() === "true";
+
+// --depth=1 only in a shallow clone: in a full one it would make the commit a shallow root and hide its merge base.
+const fetchCommit = (sha, cwd) => tryGit(["fetch", "--no-tags", "--quiet", ...(isShallow(cwd) ? ["--depth=1"] : []), "origin", sha], { cwd }) !== null;
+
+const unshallow = (cwd) => tryGit(["fetch", "--no-tags", "--quiet", "--unshallow", "origin"], { cwd }) !== null;
 
 // Tree entries of `rev` by raw (latin1) path: { type, id }. -z keeps any path (even one with a newline) byte-exact.
 const treeEntries = (rev, cwd) => {
@@ -278,11 +284,13 @@ const octopusMerges = (revs, cwd) =>
     .filter((p) => p.length > 3)
     .map((p) => p[0]);
 
-// git 2.36+ can diff a merge against its automatic merge result: only what the merge itself added.
-const mergeDiffOpt = (cwd) => {
+const gitAtLeast = (major, minor, cwd) => {
   const m = /(\d+)\.(\d+)/.exec(tryGit(["--version"], { cwd }) || "");
-  return m && (Number(m[1]) > 2 || (Number(m[1]) === 2 && Number(m[2]) >= 36)) ? "--diff-merges=remerge" : null;
+  return Boolean(m) && (Number(m[1]) > major || (Number(m[1]) === major && Number(m[2]) >= minor));
 };
+
+// git 2.36+ can diff a merge against its automatic merge result: only what the merge itself added.
+const mergeDiffOpt = (cwd) => (gitAtLeast(2, 36, cwd) ? "--diff-merges=remerge" : null);
 
 // Blame of several lines of one file with a single `git blame`: Map line -> { Commit, Author, Email, Date } (null on failure).
 const blameLines = (rev, file, lines, cwd) => {
@@ -357,6 +365,8 @@ module.exports = {
   treeChanges,
   mergeBase,
   fetchCommit,
+  isShallow,
+  unshallow,
   writeBlobsAt,
   blobLines,
   splitLines,

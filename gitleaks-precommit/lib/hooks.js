@@ -28,14 +28,15 @@ const isLocalDependency = (projectDir) => {
 // "latest" is. A local dependency fails closed once uninstalled; anywhere else this exact version is pinned.
 const scannerCommand = (projectDir) => (isLocalDependency(projectDir) ? `npx --no-install ${pkg.name}` : `npx --yes ${pkg.name}@${pkg.version}`);
 
-const defaultCommand = (hook, projectDir) => `${scannerCommand(projectDir)}${hook === "pre-push" ? " --diff-mode push" : ""}`;
+// git passes pre-push hooks the remote's name as $1: only commits that remote lacks are scanned.
+const defaultCommand = (hook, projectDir) => (hook === "pre-push" ? `GITLEAKS_PUSH_REMOTE="$1" ${scannerCommand(projectDir)} --diff-mode push` : scannerCommand(projectDir));
 
 // Fails closed with a clear message when a GUI git client runs hooks without node on PATH.
 const npxGuard = `command -v npx >/dev/null 2>&1 || { echo "gitleaks-secret-scanner: npx not found on PATH, cannot scan for secrets. See ${HELP_URL}" >&2; exit 1; }`;
 
 // Leading VAR=value assignments, and npx with its options (-p/--package take a value).
 const ENV_PREFIX = String.raw`(?:[A-Za-z_]\w*=(?:"[^"]*"|'[^']*'|[^\s"'])*\s+)*`;
-const NPX_PREFIX = String.raw`npx\s+(?:(?:-p|--package)(?:=\S+|\s+\S+)\s+|-[\w=-]+\s+)*`;
+const NPX_PREFIX = String.raw`npx\s+(?:(?:-p|--package|--prefix)(?:=\S+|\s+(?:"[^"]*"|\S+))\s+|-[\w=-]+\s+)*`;
 const NPX_COMMAND_RE = new RegExp(String.raw`^\s*${ENV_PREFIX}npx\s`);
 
 // A subshell, so the cd never changes the folder of commands after the block (it can sit in the middle of a hook).
@@ -96,8 +97,26 @@ const tailOf = (s) => {
 const logicalLine = (lines, i) => {
   let text = lines[i];
   let n = 1;
-  while (/(^|[^\\])(\\\\)*\\$/.test(text) && i + n < lines.length) text = text.slice(0, -1) + lines[i + n++];
+  while (continues(text) && i + n < lines.length) text = text.slice(0, -1) + lines[i + n++];
   return [text, n];
+};
+
+// True when sh joins the next line on: a trailing backslash outside single quotes and comments.
+const continues = (s) => {
+  let quote = null;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (quote === "'") {
+      if (c === "'") quote = null;
+    } else if (c === "\\") {
+      if (i === s.length - 1) return true;
+      i++;
+    } else if (quote) {
+      if (c === quote) quote = null;
+    } else if (c === "'" || c === '"' || c === "`") quote = c;
+    else if (c === "#" && (i === 0 || /\s/.test(s[i - 1]))) return false;
+  }
+  return false;
 };
 
 // Hook text with LF line ends, and a writer that restores CRLF if the file used it (Windows checkouts).
@@ -184,15 +203,17 @@ const LEGACY_COMMENT_RE = /^\s*#\s*Gitleaks secret scanning\s*$/i;
 // A 2.x line: env assignments, the package spec (npx, its options, an optional @version), then the rest of the line.
 const LEGACY_PARTS_RE = new RegExp(String.raw`^(\s*)(${ENV_PREFIX})(${NPX_PREFIX})?gitleaks-secret-scanner(?:@[^\s|&;<>()]*)?(?=$|[\s|&;<>()])(.*)$`);
 
-// One 2.x scanner line (continuations joined) as this version's block: only the package spec is swapped, the scanner's
-// arguments keep their exact text, and a shell tail (|| exit 1, &&, ;, a pipe, a comment) stays outside the subshell.
+// One 2.x scanner line (continuations joined) as this version's block: only the package spec is swapped, and the
+// scanner's arguments and shell tail keep their exact text and folder (git runs hooks from the root, so they are
+// root-relative): a sub-folder install is reached with npx --prefix, never a cd.
 const upgradeLine = (line, command, cdPath, projectDir) => {
   const m = LEGACY_PARTS_RE.exec(line);
   if (!m) throw new UserError(`Cannot upgrade the hook line "${line.trim()}".`, "Change it to `npx gitleaks-secret-scanner` (other commands on their own lines), then re-run the setup.");
   const [, , env, npx, rest] = m;
   const tail = tailOf(rest);
   const args = rest.slice(0, rest.length - tail.length);
-  const block = indented(hookBlock(`${env}${command || `${npx ? scannerCommand(projectDir) : pkg.name}${args}`}`, cdPath), line);
+  const scanner = !npx ? pkg.name : cdPath && isLocalDependency(projectDir) ? `npx --prefix "${cdPath}" --no-install ${pkg.name}` : scannerCommand(projectDir);
+  const block = indented(command ? hookBlock(`${env}${command}`, cdPath) : hookBlock(`${env}${scanner}${args}`, null), line);
   block[block.length - 1] += tail;
   return block;
 };
@@ -213,7 +234,7 @@ const upgradeLegacyHook = (file, command, cdPath, projectDir, within) => {
       out.push(lines[i]);
       continue;
     }
-    // Continued arguments are joined on, so in a monorepo they stay inside the cd subshell.
+    // Continued arguments are joined on, so the whole command is rewritten as one line.
     const [line, used] = logicalLine(lines, i);
     i += used - 1;
     out.push(...upgradeLine(line, command, cdPath, projectDir));
@@ -248,6 +269,19 @@ const assertHookTarget = (file, within) => {
   }
 };
 
+// A top-level line that ends the hook: exit, or exec of a command (exec with only redirections keeps the shell going).
+const ENDS_HOOK_RE = /^(exit(\s|;|$)|exec\s+(?![0-9]*[<>])\S)/;
+
+// The block at the end of the hook, or before its first top-level exit/exec, which would stop the shell before it.
+const insertBlock = (content, block) => {
+  const { text, back } = lf(content);
+  const lines = text.split("\n");
+  const at = lines.findIndex((l) => ENDS_HOOK_RE.test(l));
+  if (at < 0) return back(`${text}${text.endsWith("\n") ? "" : "\n"}\n${block}`);
+  lines.splice(at, 0, ...block.replace(/\n$/, "").split("\n"), "");
+  return back(lines.join("\n"));
+};
+
 const writeHookFile = (file, block, { shebang, replace = false, within = null }) => {
   assertHookTarget(file, within);
   if (fs.existsSync(file)) {
@@ -260,7 +294,7 @@ const writeHookFile = (file, block, { shebang, replace = false, within = null })
       makeExecutable(file);
       return "replaced";
     }
-    fs.writeFileSync(file, `${content}${content.endsWith("\n") ? "" : "\n"}\n${block}`);
+    fs.writeFileSync(file, insertBlock(content, block));
     makeExecutable(file);
     return "appended";
   }
@@ -289,6 +323,8 @@ const hooksHuskyWouldHide = (root, huskyDir, hook, projectHusky) => {
   let dir = hooksDirOf(root);
   if (isHuskyDir(cfg, dir)) {
     if (realish(path.resolve(root, dir)) === realish(path.resolve(root, huskyDir, "_"))) return [];
+    // husky 4-8 (core.hooksPath=.husky): husky 9 runs those same files through .husky/_.
+    if (realish(path.resolve(root, dir)) === realish(projectHusky)) return [];
     if (path.basename(dir) === "_") dir = path.dirname(dir);
   }
   const huskyRuns = (n) => {
@@ -333,6 +369,13 @@ const setupHusky = ({ hook = "pre-commit", command, cwd = process.cwd(), log = c
   const relRoot = relProject ? toPosix(path.relative(realish(projectDir), realish(root))) : "";
   // Before husky runs: it writes into .husky/_, so a .husky symlinked out of the repository (or into .git) is refused first.
   for (const p of [".husky", ".husky/_", `.husky/${hook}`]) assertHookTarget(path.join(projectDir, p), root);
+  // husky writes h, husky.sh, .gitignore and a file per hook name in .husky/_, following symlinks: refuse any non-regular entry.
+  const huskyGen = path.join(projectDir, ".husky", "_");
+  for (const n of fs.existsSync(huskyGen) ? fs.readdirSync(huskyGen) : []) {
+    if (!fs.lstatSync(path.join(huskyGen, n)).isFile()) {
+      throw new UserError(`Refusing to run husky: ${toPosix(path.join(huskyDir, "_", n))} is a symlink or not a regular file, and husky would write through it.`, "Delete the .husky/_ folder (husky recreates it), then re-run the setup.");
+    }
+  }
 
   // husky replaces core.hooksPath: hooks that run today would stop without a word, so refuse as --setup-git-hook does.
   const hidden = hooksHuskyWouldHide(root, huskyDir, hook, path.join(projectDir, ".husky"));
@@ -408,11 +451,18 @@ const setupGitHook = ({ hook = "pre-commit", command, cwd = process.cwd(), force
   if (hooksPathCfg && isHuskyDir(hooksPathCfg, hooksDirOf(root))) {
     throw new UserError(`This repository uses husky (core.hooksPath=${hooksPathCfg}).`, "Use --setup-husky instead, so husky does not overwrite the hook.");
   }
-  const hookFile = path.join(hooksDirOf(root), hook);
+  const hooksDir = hooksDirOf(root);
+  const hookFile = path.join(hooksDir, hook);
+  // A global core.hooksPath outside the repository and its git dir runs for other repositories too.
+  const outside = !isWithin(root, hooksDir) && !isWithin(path.resolve(root, G.git(["rev-parse", "--git-common-dir"], { cwd: root }).trim()), hooksDir);
+  const shared = outside && !G.tryGit(["config", "--local", "--get", "core.hooksPath"], { cwd: root });
+  if (shared && !force) {
+    throw new UserError(`The hooks folder ${hooksDir} (core.hooksPath) is outside this repository, so git runs its hooks in other repositories too.`, "Re-run with --force to write a hook that works in any repository (no cd, a pinned npx version), or point core.hooksPath at a folder in this repository.");
+  }
   // From a sub-folder npm project (monorepo), git still runs the hook from the root: cd to where the package is installed.
   const here = path.resolve(cwd);
-  const projectDir = fs.existsSync(path.join(here, "package.json")) ? here : root;
-  const rel = toPosix(path.relative(realish(root), realish(projectDir)));
+  const projectDir = shared ? null : fs.existsSync(path.join(here, "package.json")) ? here : root;
+  const rel = projectDir ? toPosix(path.relative(realish(root), realish(projectDir))) : "";
   const cdPath = rel && !rel.startsWith("..") ? assertQuotable(rel) : null;
   const block = hookBlock(command || defaultCommand(hook, projectDir), cdPath);
   const existing = fs.existsSync(hookFile) ? fs.readFileSync(hookFile, "utf8") : null;

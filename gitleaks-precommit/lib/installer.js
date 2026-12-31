@@ -7,7 +7,7 @@ const { execFileSync } = require("child_process");
 const C = require("./constants");
 const http = require("./http");
 const { extractEntry } = require("./archive");
-const { compareVersions, isValidVersion, normalizeVersion, sha256, sha256File, UserError } = require("./util");
+const { compareVersions, isValidVersion, normalizeVersion, sha256, sha256File, UserError, redactUrl } = require("./util");
 
 const MARKER = ".gss-verified.json";
 
@@ -79,9 +79,11 @@ const expectedChecksum = async (version, asset) => {
   const known = C.KNOWN_CHECKSUMS[version] && C.KNOWN_CHECKSUMS[version][asset];
   if (known) return { sha: known, source: "bundled" };
   const url = `${C.downloadBaseUrl()}/v${version}/gitleaks_${version}_checksums.txt`;
+  // Archive and checksums from one plain-http server prove nothing: anyone on the path can replace both (loopback excepted).
+  if (!/^(https:|http:\/\/([^/@]*@)?(localhost|127\.0\.0\.1|\[::1\])[:/])/i.test(url)) throw new Error(`${redactUrl(C.downloadBaseUrl())} is plain http, so the checksums file it serves cannot verify gitleaks ${version}; only versions with bundled checksums install from an http mirror. Use an https mirror`);
   const sha = parseChecksums(await http.getText(url))[asset];
-  if (!sha) throw new Error(`No checksum for ${asset} in ${url}`);
-  return { sha, source: "release checksums file" };
+  if (!sha) throw new Error(`No checksum for ${asset} in ${redactUrl(url)}`);
+  return { sha, source: C.downloadBaseUrl() === C.DEFAULT_DOWNLOAD_BASE_URL ? "release checksums file" : "the mirror's checksums file" };
 };
 
 const readMarker = (dir) => {
@@ -385,6 +387,7 @@ module.exports = {
   assetName,
   isArmv6,
   parseChecksums,
+  expectedChecksum,
   resolveVersion,
   resolveEngine,
   installVersion,

@@ -3,7 +3,10 @@ name: Release
 # Publishes on a version tag (v3.0.0, v3.0.0-beta.1, ...): the per-platform engine packages first,
 # then the main package with optionalDependencies pointing at them, all with npm provenance.
 #
-# One-time setup (see SECURITY.md / docs/RELEASING.md):
+# Before tagging, set the new version in gitleaks-precommit/package.json and in every pinned copy (the GitLab
+# component's version default, the README and .pre-commit-hooks.yaml pins); the meta step refuses a tag they miss.
+#
+# One-time setup:
 #   1. Create the npm org "gitleaks-secret-scanner" (for the @gitleaks-secret-scanner/* scope).
 #   2. First publish of each new package needs the NPM_TOKEN secret; afterwards configure npm
 #      Trusted Publishing (this repo + release.yml) for every package and delete the token.
@@ -43,6 +46,12 @@ jobs:
           set -euo pipefail
           version=$(node -p 'require("./package.json").version')
           test "v$version" = "$GITHUB_REF_NAME" || { echo "::error::Tag $GITHUB_REF_NAME does not match package.json $version"; exit 1; }
+          # A stale pin would ship a GitLab component (@3) or docs that install the previous version.
+          cd ..
+          grep -q "^      default: \"$version\"$" templates/gitleaks-secret-scanner.yml || { echo "::error::templates/gitleaks-secret-scanner.yml version default is not $version"; exit 1; }
+          stale=$(grep -nEo '(gitleaks-secret-scanner@v|gitleaks-secret-scanner/v|rev: v|^      default: ")[0-9][^"/ ]*' README.md gitleaks-precommit/README.md .pre-commit-hooks.yaml templates/gitleaks-secret-scanner.yml | grep -vE "[v\"]${version//./\\.}\$" || true)
+          test -z "$stale" || { echo "::error::Pins that do not match $version:"; echo "$stale"; exit 1; }
+          cd gitleaks-precommit
           case "$version" in *-*) tag=$(echo "${version#*-}" | cut -d. -f1) ;; *) tag=latest ;; esac
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "dist-tag=$tag" >> "$GITHUB_OUTPUT"

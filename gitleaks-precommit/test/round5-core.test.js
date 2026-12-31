@@ -84,26 +84,26 @@ describe("2.x hook upgrade keeps the line's own text", () => {
     }
   });
 
-  test("in a monorepo, redirects and $(...) stay inside the cd subshell and a clean commit passes", { skip: posixOnly }, () => {
+  test("in a monorepo, redirects and $(...) stay on the line (no cd) and a clean commit passes", { skip: posixOnly }, () => {
     const repo = h.mkRepo();
     const sub = project(repo, "web");
     const hookFile = h.write(repo, ".git/hooks/pre-commit", '#!/bin/sh\nnpx gitleaks-secret-scanner --config "$(git rev-parse --show-toplevel)/x.toml" 2>&1\n');
     assert.equal(h.cli(["--setup-git-hook", "--force"], { cwd: sub }).status, 0);
     const text = fs.readFileSync(hookFile, "utf8");
-    assert.match(text, /^\(cd "web" && npx --no-install gitleaks-secret-scanner --config "\$\(git rev-parse --show-toplevel\)\/x\.toml" 2>&1\)$/m, text);
+    assert.match(text, /^npx --prefix "web" --no-install gitleaks-secret-scanner --config "\$\(git rev-parse --show-toplevel\)\/x\.toml" 2>&1$/m, text);
     const c = commit(repo);
     assert.equal(c.status, 0, c.out);
     assert.match(c.out, /SCANNER-ARGS:--config \/.*\/x\.toml/);
   });
 
-  test("a backslash continuation is joined, so in a monorepo its arguments run inside the subshell", { skip: posixOnly }, () => {
+  test("a backslash continuation is joined, so in a monorepo its arguments stay on the one command", { skip: posixOnly }, () => {
     const repo = h.mkRepo();
     const sub = project(repo, "web");
     const hookFile = h.write(repo, ".git/hooks/pre-commit", "#!/bin/sh\nnpx gitleaks-secret-scanner \\\n  --diff-mode staged\necho after\n");
     assert.equal(h.cli(["--setup-git-hook", "--force"], { cwd: sub }).status, 0);
     const text = fs.readFileSync(hookFile, "utf8");
     assert.ok(shOk(hookFile), text);
-    assert.match(text, /^\(cd "web" && npx --no-install gitleaks-secret-scanner {3}--diff-mode staged\)\necho after$/m, text);
+    assert.match(text, /^npx --prefix "web" --no-install gitleaks-secret-scanner {3}--diff-mode staged\necho after$/m, text);
     const c = commit(repo);
     assert.equal(c.status, 0, c.out);
     assert.match(c.out, /SCANNER-ARGS:--diff-mode staged/);

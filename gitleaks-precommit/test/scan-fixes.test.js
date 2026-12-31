@@ -227,7 +227,7 @@ describe("pre-push via pre-commit", () => {
     h.commitAll(repo, "leak");
     h.git(repo, ["checkout", "-q", "other"]);
     const env = { PRE_COMMIT_LOCAL_BRANCH: "refs/heads/main", PRE_COMMIT_REMOTE_NAME: "origin" };
-    assert.deepEqual(await h.withEnv(env, async () => pushRanges([], repo, process.env)), ["refs/heads/main --not --remotes"]);
+    assert.deepEqual(await h.withEnv(env, async () => pushRanges([], repo, process.env)), ["refs/heads/main --not --remotes", "--branches --tags --not --remotes"]);
     assert.deepEqual(files(await run({ cwd: repo, mode: "push", pushRefs: "" }, env)), ["s.env"]);
   });
 });

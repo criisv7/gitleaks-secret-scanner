@@ -15,7 +15,7 @@ const { findInstalledHooks } = require("./hooks");
 const { findConfig, dirConfigText, portableConfig } = require("./scanner");
 const { loadIgnoreEntries } = require("./findings");
 const { runEngine } = require("./engine");
-const { makeTempDir, removeDir, paint, UserError } = require("./util");
+const { makeTempDir, removeDir, paint, UserError, redactUrl } = require("./util");
 
 const out = (s = "") => process.stdout.write(`${s}\n`);
 
@@ -332,7 +332,7 @@ const doctor = async (config, { cwd = process.cwd() } = {}) => {
   } catch (e) {
     bad("Proxy", e.message);
   }
-  if (process.env.GITLEAKS_DOWNLOAD_BASE_URL) ok("Download mirror", C.downloadBaseUrl());
+  if (process.env.GITLEAKS_DOWNLOAD_BASE_URL) ok("Download mirror", redactUrl(C.downloadBaseUrl()));
   if (process.env.GITLEAKS_SKIP_CHECKSUM === "1") warn("GITLEAKS_SKIP_CHECKSUM=1", "downloads are not verified");
 
   out(failures ? p.red(`\n${failures} problem(s) found.`) : p.green("\nAll checks passed."));

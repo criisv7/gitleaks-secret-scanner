@@ -120,13 +120,28 @@ const added = (after, before) => {
   });
 };
 
-const scanOne = async (c, cwd, scanOptions) => {
+// The folder whose repository's config applies to a file: its own repository's root, else the event's cwd.
+const scanDirFor = (abs, cwd) => {
+  let dir = path.dirname(abs);
+  while (!fs.existsSync(dir) && path.dirname(dir) !== dir) dir = path.dirname(dir);
+  try {
+    return G.repoRoot(dir);
+  } catch {
+    return cwd;
+  }
+};
+
+const scanOne = async (c, eventCwd, scanOptions) => {
+  const abs = path.resolve(eventCwd, c.path);
+  // The target file's repository decides the rules (.gitleaks.toml, .gitleaksrc), as its own commit hook would.
+  const cwd = scanDirFor(abs, eventCwd);
   // .gitleaksignore entries are file:rule:line, so they only apply to real lines of files inside the repo.
-  const trusted = !c.fragment && isInside(rootFor(cwd), path.resolve(cwd, c.path));
+  const trusted = !c.fragment && isInside(rootFor(cwd), abs);
   const noIgnore = trusted ? null : makeTempDir("noignore");
   try {
-    const ignorePath = noIgnore ? path.join(noIgnore, ".gitleaksignore") : scanOptions.ignorePath;
-    const run = async (content) => (await scan({ ...scanOptions, ignorePath, mode: "files", cwd, contents: [{ path: c.path, content }], cache: false })).findings;
+    const own = (p) => (p ? path.resolve(eventCwd, p) : p);
+    const ignorePath = noIgnore ? path.join(noIgnore, ".gitleaksignore") : own(scanOptions.ignorePath);
+    const run = async (content) => (await scan({ ...scanOptions, configPath: own(scanOptions.configPath), ignorePath, mode: "files", cwd, contents: [{ path: abs, content }], cache: false })).findings;
     let found = await run(c.content);
     if (found.length && c.before) found = added(found, await run(c.before));
     return found.map((f) => ({ ...f, fragment: Boolean(c.fragment), trusted }));
